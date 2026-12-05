@@ -1,2 +1,4 @@
-# degla-livraison
-Degla El Gouar - suivi des livraisons (Ali x Aymen)
+# Degla El Gouar · Livraison
+
+Application interne de suivi des livraisons (Grand Tunis).
+La clé Supabase incluse est la clé publique ; l'accès aux données est protégé par Row Level Security.

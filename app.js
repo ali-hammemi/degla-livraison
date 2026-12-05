@@ -1,0 +1,373 @@
+import { sb } from './supa.js';
+import { FEE_PER_DELIVERY } from './config.js';
+
+const $app = document.getElementById('app');
+const REASONS = [
+  ['nrp', 'ما ردّش'], ['tel_ferme', 'تليفونو مسكّر'], ['refus', 'رفض الكوليه'],
+  ['adresse', 'العنوان غالط'], ['autre_jour', 'طلب نهار آخر'], ['autre', 'سبب آخر'],
+];
+const REASON = Object.fromEntries(REASONS);
+const S = { user: null, role: null, me: null, tab: 'runs', runId: null };
+
+// ---------- utils ----------
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dt = (n) => `${Number(n || 0).toLocaleString('fr-TN', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} د`;
+const m = (n) => `<bdi>${dt(n)}</bdi>`;
+const nm = (v) => `<bdi>${esc(v || '—')}</bdi>`;
+const today = () => new Date().toISOString().slice(0, 10);
+const fmtDate = (d) => (d ? d.split('-').reverse().slice(0, 2).join('/') : '');
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 3200);
+}
+function errMsg(e) {
+  const m = (e && (e.message || e.error_description)) || String(e);
+  const map = [
+    [/still without status/, 'باقين كوليات بلا حالة'], [/reason required/, 'لازم تختار السبب'],
+    [/not in hand/, 'فما كوليه رجعت وما وصلتش في يدك'], [/already out/, 'كوليه خارجة من قبل في تورنيه مفتوحة'],
+    [/not Confirmée/, 'كوليه موش جاهزة للخروج'], [/not allowed/, 'ما عندكش الحق'], [/run already closed/, 'التورنيه تسكّرت'],
+    [/Invalid login/, 'الإيميل ولا الباسوورد غالط'], [/Email not confirmed/, 'لازم تثبّت الإيميل متاعك (شوف الماي)'],
+    [/unknown driver/, 'الليفرور موش مسجّل'],
+  ];
+  for (const [re, ar] of map) if (re.test(m)) return ar;
+  return m;
+}
+async function run(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(okMsg); return r; }
+  catch (e) { toast(errMsg(e)); console.error(e); return undefined; }
+}
+const must = ({ data, error }) => { if (error) throw error; return data; };
+const icon = {
+  ok: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
+  ko: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  tel: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>',
+};
+function chipFor(it) {
+  if (!it.outcome) return '<span class="chip c-wait">بلا حالة</span>';
+  if (it.outcome === 'livre') return '<span class="chip c-ok">تليفرات</span>';
+  return '<span class="chip c-ko">ما تليفراتش</span>';
+}
+
+// ---------- auth ----------
+async function boot() {
+  const { data } = await sb.auth.getSession();
+  S.user = data.session?.user || null;
+  if (!S.user) return renderLogin();
+  S.me = (S.user.email || '').toLowerCase();
+  S.role = await run(async () => must(await sb.rpc('dlv_role')));
+  if (!S.role) return renderNoAccess();
+  if (S.role === 'livreur') return renderDriver();
+  return renderOwner();
+}
+let booted = false;
+sb.auth.onAuthStateChange((ev) => {
+  // never await supabase calls inside this callback (supabase-js deadlock); defer instead
+  if (ev === 'SIGNED_OUT' || (ev === 'SIGNED_IN' && booted)) setTimeout(boot, 0);
+});
+
+function renderLogin(mode = 'in') {
+  $app.innerHTML = `
+  <form class="login" id="f">
+    <div class="brand">دقلة الفوار</div>
+    <p class="muted" style="margin:0">التوصيل · ${mode === 'in' ? 'ادخل لحسابك' : 'اعمل حساب جديد'}</p>
+    <div class="field"><label for="em">الإيميل</label><input class="input" id="em" type="email" autocomplete="email" required dir="ltr"></div>
+    <div class="field"><label for="pw">الباسوورد</label><input class="input" id="pw" type="password" autocomplete="${mode === 'in' ? 'current-password' : 'new-password'}" minlength="8" required dir="ltr"></div>
+    <button class="btn" type="submit">${mode === 'in' ? 'ادخل' : 'اعمل الحساب'}</button>
+    <button class="linkbtn" type="button" id="sw">${mode === 'in' ? 'أول مرة؟ اعمل حساب' : 'عندي حساب، نحب ندخل'}</button>
+  </form>`;
+  document.getElementById('sw').onclick = () => renderLogin(mode === 'in' ? 'up' : 'in');
+  document.getElementById('f').onsubmit = async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('em').value.trim();
+    const password = document.getElementById('pw').value;
+    if (mode === 'in') {
+      await run(async () => must(await sb.auth.signInWithPassword({ email, password })));
+    } else {
+      const r = await run(async () => must(await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.href.split('#')[0] } })));
+      if (r) { toast('تبعثلك إيميل: حلّو واضغط على الرابط، ومن بعد ادخل'); renderLogin('in'); }
+    }
+  };
+}
+function renderNoAccess() {
+  $app.innerHTML = `<div class="login"><div class="brand">دقلة الفوار</div>
+  <p>الحساب <b dir="ltr">${esc(S.me)}</b> موش مفعّل للتوصيل.</p>
+  <p class="muted">علي لازم يزيد الإيميل هذا في «الليفرورات».</p>
+  <button class="btn sec" id="out">اخرج</button></div>`;
+  document.getElementById('out').onclick = () => sb.auth.signOut();
+}
+
+// ---------- data ----------
+async function loadRunItems(runId) {
+  return must(await sb.from('dlv_run_items')
+    .select('id,position,outcome,reason,reason_note,returned_received,parcel:dlv_parcels(id,bl,customer_name,phone,phone2,address,zone,product,amount,shop)')
+    .eq('run_id', runId).order('position'));
+}
+function totals(items, fee = FEE_PER_DELIVERY) {
+  const done = items.filter((i) => i.outcome === 'livre');
+  const ko = items.filter((i) => i.outcome === 'non_livre');
+  const open = items.filter((i) => !i.outcome);
+  const cash = done.reduce((s, i) => s + Number(i.parcel.amount), 0);
+  return { n: items.length, done, ko, open, cash, fee: done.length * fee, net: cash - done.length * fee };
+}
+
+// ---------- driver ----------
+async function renderDriver() {
+  const runs = await run(async () => must(await sb.from('dlv_runs').select('*').eq('driver_email', S.me).neq('state', 'cloturee').order('run_date', { ascending: false }).order('id', { ascending: false }).limit(1)));
+  const r = runs?.[0];
+  if (!r) {
+    $app.innerHTML = `<div class="wrap">${headHtml('ما عندكش تورنيه مفتوحة', '')}<p class="muted center pad">كي علي يخرّجلك كوليات تبانلك هوني.</p></div>`;
+    bindHead(); return;
+  }
+  const items = await run(() => loadRunItems(r.id)) || [];
+  const t = totals(items, Number(r.fee_per_delivery));
+  const closed = t.n - t.open.length;
+  const pct = t.n ? Math.round((closed / t.n) * 100) : 0;
+  const locked = r.state !== 'en_cours';
+  $app.innerHTML = `<div class="wrap">
+    ${headHtml(`تورنيه ${fmtDate(r.run_date)}`, `
+      <div class="prog">
+        <div class="row" style="display:flex;justify-content:space-between;font-size:14px"><span>${t.n} كوليات خرجو معاك</span><b>${closed} / ${t.n} مسكّرين</b></div>
+        <div class="bar"><i style="width:${pct}%"></i></div>
+        <div class="chips"><span class="chip c-ok">${t.done.length} تليفراو</span><span class="chip c-ko">${t.ko.length} ما تليفراوش</span><span class="chip c-cream">${t.open.length} بلا حالة</span></div>
+      </div>`)}
+    <div class="body">
+      ${locked ? `<div class="card"><b>سكّرت النهار ✔</b><span class="muted">تستنّى علي يأكّد المحاسبة. لمّيت ${m(t.cash)}، والصافي اللي تعطيه: <b>${m(t.net)}</b></span></div>` : ''}
+      <span class="label">الطريق من بن عروس</span>
+      ${items.map((it) => `
+        <button class="item ${it.outcome ? '' : 'todo'}" data-it="${it.id}" ${locked ? 'disabled' : ''}>
+          <span class="num">${it.position}</span>
+          <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span>
+            <span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${esc(it.parcel.product)}${it.reason ? ' · ' + esc(REASON[it.reason]) : ''}</span></span>
+          <span class="side"><span class="amt">${m(it.parcel.amount)}</span>${chipFor(it)}</span>
+        </button>`).join('')}
+    </div>
+    ${locked ? '' : `<div class="foot"><div class="in">
+      ${t.open.length ? `<span class="warn">باقي ${t.open.length} كوليات بلا حالة: سكّرهم قبل المحاسبة</span>` : `<span class="muted center" style="font-size:13px">لمّيت ${m(t.cash)} · الليفريزون ${m(t.fee)} · تعطي لعلي <b>${m(t.net)}</b></span>`}
+      <button class="btn" id="finish" ${t.open.length ? 'disabled' : ''}>سكّر النهار ومشي للمحاسبة</button>
+    </div></div>`}
+  </div>`;
+  bindHead();
+  $app.querySelectorAll('[data-it]').forEach((b) => b.onclick = () => openClose(items.find((i) => i.id == b.dataset.it), renderDriver));
+  const f = document.getElementById('finish');
+  if (f) f.onclick = async () => {
+    if (!confirm(`متأكد؟ تليفراو ${t.done.length} ورجعو ${t.ko.length}. الفلوس اللي تعطيها لعلي: ${dt(t.net)}`)) return;
+    if (await run(async () => must(await sb.rpc('dlv_driver_finish', { p_run: r.id })), 'تسكّر النهار') !== undefined) renderDriver();
+  };
+}
+
+function openClose(it, after) {
+  let choice = it.outcome || null; let reason = it.reason || null;
+  const el = document.createElement('div');
+  el.className = 'sheet';
+  const draw = () => {
+    el.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="تسكير كوليه">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start">
+        <div><div class="name" style="font-size:19px">${nm(it.parcel.customer_name)}</div><div class="muted" style="font-size:14px">${esc(it.parcel.address)}</div></div>
+        <div class="amt" style="font-size:21px;color:var(--brown)">${m(it.parcel.amount)}</div></div>
+      <div class="chips"><span class="chip c-cream">${esc(it.parcel.product)}</span>${it.parcel.bl ? `<span class="chip c-cream" dir="ltr">BL ${esc(it.parcel.bl)}</span>` : ''}</div>
+      <a class="call" href="tel:${esc(it.parcel.phone)}">${icon.tel} تلفن ${esc(it.parcel.phone)}</a>
+      ${it.parcel.phone2 ? `<a class="call" href="tel:${esc(it.parcel.phone2)}">${icon.tel} ${esc(it.parcel.phone2)}</a>` : ''}
+      <b>شنوة صار مع الكوليه؟</b>
+      <div class="grid2">
+        <button class="big ok ${choice === 'livre' ? 'on' : ''}" data-c="livre">${icon.ok} تليفرات</button>
+        <button class="big ko ${choice === 'non_livre' ? 'on' : ''}" data-c="non_livre">${icon.ko} ما تليفراتش</button>
+      </div>
+      ${choice === 'non_livre' ? `<b style="color:var(--ko);font-size:14px">علاش؟ (لازم تختار)</b>
+        <div class="chips" style="gap:8px">${REASONS.map(([k, l]) => `<button class="reason ${reason === k ? 'on' : ''}" data-r="${k}">${l}</button>`).join('')}</div>
+        <input class="input" id="note" placeholder="ملاحظة (اختياري)" value="${esc(it.reason_note || '')}">` : ''}
+      ${choice === 'livre' ? `<div class="card" style="background:var(--ok-bg);color:var(--ok);flex-direction:row;justify-content:space-between;font-weight:600"><span>لمّيت من الكليان</span><b>${m(it.parcel.amount)}</b></div>` : ''}
+      <button class="btn" id="save" ${choice === 'livre' || (choice === 'non_livre' && reason) ? '' : 'disabled'}>سجّل</button>
+      <button class="btn sec" id="cancel">رجوع</button>
+    </div>`;
+    el.querySelectorAll('[data-c]').forEach((b) => b.onclick = () => { choice = b.dataset.c; if (choice === 'livre') reason = null; draw(); });
+    el.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => { reason = b.dataset.r; draw(); });
+    el.querySelector('#cancel').onclick = () => el.remove();
+    el.querySelector('#save').onclick = async () => {
+      const note = el.querySelector('#note')?.value || null;
+      const ok = await run(async () => must(await sb.rpc('dlv_close_parcel', { p_item: it.id, p_outcome: choice, p_reason: reason, p_note: note })), 'تسجّلت');
+      if (ok !== undefined) { el.remove(); after(); }
+    };
+  };
+  el.onclick = (e) => { if (e.target === el) el.remove(); };
+  draw(); document.body.appendChild(el);
+}
+
+function headHtml(title, extra) {
+  return `<div class="head"><div class="row"><div><small>دقلة الفوار · التوصيل</small><h1>${esc(title)}</h1></div>
+    <button class="ghost" id="logout">اخرج</button></div>${extra}</div>`;
+}
+function bindHead() { const b = document.getElementById('logout'); if (b) b.onclick = () => sb.auth.signOut(); }
+
+// ---------- owner ----------
+const TABS = [['runs', 'التورنيات'], ['calls', 'لازم نتلفن'], ['new', 'تورنيه جديدة'], ['staff', 'الليفرورات']];
+async function renderOwner() {
+  $app.innerHTML = `<div class="wrap">${headHtml('علي · التوصيل', '')}
+    <nav class="tabs">${TABS.map(([k, l]) => `<button class="tab" data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ''}>${l}</button>`).join('')}</nav>
+    <div class="body" id="body"><p class="muted center">نحمّل…</p></div></div>`;
+  bindHead();
+  $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.runId = null; renderOwner(); });
+  const body = document.getElementById('body');
+  if (S.tab === 'runs') return S.runId ? ownerRun(body, S.runId) : ownerRuns(body);
+  if (S.tab === 'calls') return ownerCalls(body);
+  if (S.tab === 'new') return ownerNew(body);
+  if (S.tab === 'staff') return ownerStaff(body);
+}
+
+async function ownerRuns(body) {
+  const runs = await run(async () => must(await sb.from('dlv_runs').select('*, items:dlv_run_items(outcome)').order('run_date', { ascending: false }).order('id', { ascending: false }).limit(30))) || [];
+  const stateChip = { en_cours: '<span class="chip c-wait">خارجة</span>', a_verifier: '<span class="chip c-ko">تستنّى المحاسبة</span>', cloturee: '<span class="chip c-ok">مسكّرة</span>' };
+  body.innerHTML = runs.length ? runs.map((r) => {
+    const n = r.items.length, ok = r.items.filter((i) => i.outcome === 'livre').length, ko = r.items.filter((i) => i.outcome === 'non_livre').length;
+    return `<button class="item" data-run="${r.id}"><span class="grow"><span class="name">تورنيه ${fmtDate(r.run_date)} · ${esc(r.driver_email.split('@')[0])}</span>
+      <span class="sub">${n} خرجو · ${ok} تليفراو · ${ko} رجعو · ${n - ok - ko} بلا حالة</span></span><span class="side">${stateChip[r.state]}</span></button>`;
+  }).join('') : '<p class="muted center pad">ما فما حتى تورنيه. اعمل وحدة من «تورنيه جديدة».</p>';
+  body.querySelectorAll('[data-run]').forEach((b) => b.onclick = () => { S.runId = Number(b.dataset.run); renderOwner(); });
+}
+
+async function ownerRun(body, runId) {
+  const r = (await run(async () => must(await sb.from('dlv_runs').select('*').eq('id', runId).single())));
+  const items = await run(() => loadRunItems(runId)) || [];
+  if (!r) return;
+  const t = totals(items, Number(r.fee_per_delivery));
+  const missing = t.ko.filter((i) => !i.returned_received).length;
+  body.innerHTML = `
+    <button class="linkbtn" id="back" style="align-self:flex-start">→ كل التورنيات</button>
+    <div class="card"><b>تورنيه ${fmtDate(r.run_date)} · ${esc(r.driver_email)}</b>
+      <div class="grid3" style="text-align:center">
+        <div class="stat" style="background:var(--sand)"><b>${t.n}</b><span class="muted" style="font-size:12px">خرجو</span></div>
+        <div class="stat c-ok"><b>${t.done.length}</b><span style="font-size:12px">تليفراو</span></div>
+        <div class="stat c-ko"><b>${t.ko.length}</b><span style="font-size:12px">رجعو</span></div></div>
+      ${t.open.length ? `<span class="warn">${t.open.length} كوليات مازالو بلا حالة</span>` : `<span style="color:var(--ok);font-weight:600;font-size:13px">${t.n} = ${t.done.length} + ${t.ko.length} · حتى كوليه ما ضاعت</span>`}
+    </div>
+    <div class="sum"><div class="r"><span>لمّ من ${t.done.length} كليان</span><span>${m(t.cash)}</span></div>
+      <div class="r"><span>الليفريزون (${t.done.length} × ${Number(r.fee_per_delivery)})</span><span>− ${m(t.fee)}</span></div>
+      <div class="r" style="align-items:baseline"><span>لازم يعطيك</span><span class="t">${m(t.net)}</span></div>
+      ${r.state === 'cloturee' ? `<div class="r"><span>عطاك فعلاً</span><b>${m(r.cash_received)}</b></div>` : ''}</div>
+    ${t.ko.length ? `<div class="card"><span class="label" style="margin:0">الكوليات اللي رجعو: علّم كي توصل في يدك</span>
+      ${t.ko.map((i) => `<label class="check"><input type="checkbox" data-ret="${i.id}" ${i.returned_received ? 'checked' : ''} ${r.state === 'a_verifier' ? '' : 'disabled'}>
+        <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(i.parcel.zone)} · ${esc(REASON[i.reason] || '')}</span></span><span class="muted">${m(i.parcel.amount)}</span></label>`).join('')}</div>` : ''}
+    <span class="label">كل الكوليات</span>
+    ${items.map((it) => `<button class="item" data-it="${it.id}" ${r.state === 'en_cours' ? '' : 'disabled'}><span class="num">${it.position}</span>
+      <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span><span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${esc(it.parcel.phone)}</span></span>
+      <span class="side"><span class="amt">${m(it.parcel.amount)}</span>${chipFor(it)}</span></button>`).join('')}
+    ${r.state === 'a_verifier' ? `<div class="card"><div class="field"><label for="cash">قداش عطاك أيمن بالحق؟</label>
+      <input class="input" id="cash" type="number" step="0.001" inputmode="decimal" value="${t.net.toFixed(3)}" dir="ltr"></div>
+      ${missing ? `<span class="warn">${missing} كوليه رجعت وما وصلتش في يدك: ما تنجمش تأكّد</span>` : ''}
+      <button class="btn" id="settle" ${missing ? 'disabled' : ''}>نأكّد المحاسبة ونسكّر التورنيه</button></div>` : ''}
+    ${r.state === 'en_cours' ? `<span class="muted center" style="font-size:13px">أيمن مازال ما سكّرش النهار. تنجم تسكّر كوليه في بلاصتو كان قالهالك بالتليفون.</span>` : ''}`;
+  body.querySelector('#back').onclick = () => { S.runId = null; renderOwner(); };
+  body.querySelectorAll('[data-ret]').forEach((c) => c.onchange = async () => {
+    await run(async () => must(await sb.rpc('dlv_mark_returned', { p_item: Number(c.dataset.ret), p_received: c.checked })));
+    ownerRun(body, runId);
+  });
+  body.querySelectorAll('[data-it]').forEach((b) => b.onclick = () => openClose(items.find((i) => i.id == b.dataset.it), () => ownerRun(body, runId)));
+  const s = body.querySelector('#settle');
+  if (s) s.onclick = async () => {
+    const cash = Number(body.querySelector('#cash').value);
+    const diff = cash - t.net;
+    if (Math.abs(diff) > 0.0005 && !confirm(`المبلغ ${dt(cash)} موش كيف ${dt(t.net)} (فرق ${dt(diff)}). نكمّل؟`)) return;
+    if (await run(async () => must(await sb.rpc('dlv_settle', { p_run: runId, p_cash: cash })), 'تسكّرت التورنيه') !== undefined) ownerRun(body, runId);
+  };
+}
+
+async function ownerCalls(body) {
+  const list = await run(async () => must(await sb.from('dlv_parcels').select('*').eq('status', 'À contacter').order('updated_at'))) || [];
+  const ready = await run(async () => must(await sb.from('dlv_parcels').select('id').eq('status', 'Confirmée'))) || [];
+  body.innerHTML = `<div class="chips"><span class="chip c-ko">${list.length} لازم نتلفنلهم</span><span class="chip c-ok">${ready.length} جاهزين لتورنيه جاية</span></div>
+    ${list.length ? '' : '<p class="muted center pad">ما فما حتى كليان تستنّى تليفون.</p>'}
+    ${list.map((p) => {
+      const last = p.call_attempts >= 1;
+      return `<div class="card" style="${last ? 'border:2px solid var(--ko)' : ''}">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+          <div class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span>
+            <span class="sub">${esc(p.zone || p.address)} · ${esc(REASON[(p.note || '').split(' ')[0]] || p.note || '')}</span>
+            ${last ? '<span style="color:var(--ko);font-weight:700;font-size:12px">محاولة أخيرة: ما ردّش يولّي ريتور</span>' : ''}</div>
+          <span class="dots" aria-label="محاولة ${p.call_attempts + 1} من 2"><i class="f"></i><i class="${last ? 'f' : ''}"></i></span></div>
+        <a class="call" href="tel:${esc(p.phone)}">${icon.tel} ${esc(p.phone)}</a>
+        <div class="grid3">
+          <button class="btn sm ok" data-call="dispo" data-p="${p.id}">ديسپونيبل غدوة</button>
+          <button class="btn sm sec" data-call="nrp" data-p="${p.id}">ما ردّش</button>
+          <button class="btn sm ko" data-call="retour" data-p="${p.id}">ريتور</button></div></div>`;
+    }).join('')}`;
+  body.querySelectorAll('[data-call]').forEach((b) => b.onclick = async () => {
+    const res = b.dataset.call;
+    if (res === 'retour' && !confirm('ريتور نهائي؟')) return;
+    const msg = { dispo: 'تحطّت في تورنيه جاية', nrp: 'تسجّلت المحاولة', retour: 'ولّات ريتور' }[res];
+    if (await run(async () => must(await sb.rpc('dlv_record_call', { p_parcel: Number(b.dataset.p), p_result: res, p_note: null })), msg) !== undefined) ownerCalls(body);
+  });
+}
+
+function parseCsv(text) {
+  const rows = []; const lines = text.replace(/\r/g, '').split('\n').filter((l) => l.trim());
+  const sep = (lines[0] || '').includes('\t') ? '\t' : (lines[0] || '').includes(';') ? ';' : ',';
+  for (const line of lines) {
+    const out = []; let cur = ''; let q = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (q) { if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') q = false; else cur += c; }
+      else if (c === '"') q = true; else if (c === sep) { out.push(cur.trim()); cur = ''; } else cur += c;
+    }
+    out.push(cur.trim()); rows.push(out);
+  }
+  if (rows[0] && /bl|phone|tel/i.test(rows[0].join(' '))) rows.shift();
+  return rows.map(([bl, customer_name, phone, address, zone, product, amount, shop]) => ({
+    bl: bl || null, customer_name: customer_name || '', phone: (phone || '').replace(/[^\d/ ]/g, '').trim(), address: address || '',
+    zone: zone || '', product: product || '', amount: Number(String(amount || '0').replace(',', '.')) || 0, shop: shop || 'Deglet elfawar',
+  })).filter((r) => r.phone);
+}
+
+async function ownerNew(body) {
+  const drivers = await run(async () => must(await sb.from('dlv_staff').select('*').eq('role', 'livreur'))) || [];
+  const ready = await run(async () => must(await sb.from('dlv_parcels').select('*').eq('status', 'Confirmée').order('updated_at'))) || [];
+  body.innerHTML = `
+    <div class="card"><div class="field"><label for="drv">الليفرور</label>
+      <select class="input" id="drv">${drivers.map((d) => `<option value="${esc(d.email)}">${esc(d.name)} · ${esc(d.email)}</option>`).join('')}</select></div>
+      ${drivers.length ? '' : '<span class="warn">زيد ليفرور الأول من «الليفرورات»</span>'}
+      <div class="field"><label for="day">النهار</label><input class="input" id="day" type="date" value="${today()}" dir="ltr"></div></div>
+    <span class="label">${ready.length} كوليات قدم جاهزين (ثبّتت معاهم)</span>
+    ${ready.map((p) => `<label class="card check" style="flex-direction:row"><input type="checkbox" data-old="${p.id}" checked>
+      <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span><span class="sub">${esc(p.zone || p.address)}</span></span></label>`).join('')}
+    <span class="label">كوليات جدد: الصق الـ CSV (نبعثهولك من تصاور البوردورويات)</span>
+    <div class="card"><textarea class="input" id="csv" placeholder="bl,name,phone,address,zone,product,amount,shop"></textarea>
+      <span class="muted" style="font-size:12px">الترتيب: bl, الاسم, التليفون, العنوان, المنطقة, البرودوي, السوم, الحانوت. السطور تتحط في الترتيب اللي تلصقها بيه.</span>
+      <span id="prev" class="muted" style="font-size:13px"></span></div>
+    <div class="foot"><div class="in"><button class="btn" id="go" ${drivers.length ? '' : 'disabled'}>خرّج التورنيه</button></div></div>`;
+  const csv = body.querySelector('#csv'); const prev = body.querySelector('#prev');
+  csv.oninput = () => { const r = parseCsv(csv.value); prev.textContent = r.length ? `${r.length} كوليات · ${dt(r.reduce((s, x) => s + x.amount, 0))}` : ''; };
+  body.querySelector('#go').onclick = async () => {
+    const driver = body.querySelector('#drv').value; const day = body.querySelector('#day').value;
+    const oldIds = [...body.querySelectorAll('[data-old]:checked')].map((c) => Number(c.dataset.old));
+    const rows = parseCsv(csv.value);
+    if (!oldIds.length && !rows.length) return toast('ما فما حتى كوليه');
+    const res = await run(async () => {
+      let newIds = [];
+      if (rows.length) {
+        const bls = rows.map((r) => r.bl).filter(Boolean);
+        if (bls.length) {
+          const dup = must(await sb.from('dlv_parcels').select('bl').in('bl', bls));
+          if (dup.length) throw new Error('البوردورو موجود من قبل: ' + dup.map((d) => d.bl).join(', '));
+        }
+        newIds = must(await sb.from('dlv_parcels').insert(rows).select('id')).map((x) => x.id);
+      }
+      return must(await sb.rpc('dlv_create_run', { p_driver: driver, p_date: day, p_parcel_ids: [...oldIds, ...newIds] }));
+    }, 'التورنيه خرجت');
+    if (res !== undefined) { S.tab = 'runs'; S.runId = res; renderOwner(); }
+  };
+}
+
+async function ownerStaff(body) {
+  const staff = await run(async () => must(await sb.from('dlv_staff').select('*').order('created_at'))) || [];
+  body.innerHTML = `<div class="card"><table class="ls">${staff.map((s) => `<tr><td><b>${esc(s.name)}</b></td><td dir="ltr">${esc(s.email)}</td><td>${s.role === 'owner' ? 'صاحب' : 'ليفرور'}</td></tr>`).join('')}</table></div>
+    <form class="card" id="add"><b>زيد ليفرور</b>
+      <div class="field"><label for="nm">الاسم</label><input class="input" id="nm" required></div>
+      <div class="field"><label for="em2">الإيميل متاعو (يعمل بيه حساب في التطبيق)</label><input class="input" id="em2" type="email" required dir="ltr"></div>
+      <button class="btn" type="submit">زيد</button></form>`;
+  body.querySelector('#add').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = body.querySelector('#nm').value.trim(); const email = body.querySelector('#em2').value.trim().toLowerCase();
+    if (await run(async () => must(await sb.from('dlv_staff').insert({ name, email, role: 'livreur' })), 'تزاد') !== undefined) ownerStaff(body);
+  };
+}
+
+boot().finally(() => { booted = true; });
