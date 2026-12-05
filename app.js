@@ -7,6 +7,9 @@ const REASONS = [
   ['adresse', 'العنوان غالط'], ['autre_jour', 'طلب نهار آخر'], ['autre', 'سبب آخر'],
 ];
 const REASON = Object.fromEntries(REASONS);
+const DRIVER_DOMAIN = 'livreur.degla.app'; // drivers log in with a username; must match the dlv-create-driver function
+const toEmail = (v) => (v.includes('@') ? v : `${v.toLowerCase()}@${DRIVER_DOMAIN}`);
+const uname = (e) => ((e || '').endsWith('@' + DRIVER_DOMAIN) ? e.split('@')[0] : (e || ''));
 const S = { user: null, role: null, me: null, tab: 'runs', runId: null };
 
 // ---------- utils ----------
@@ -28,7 +31,8 @@ function errMsg(e) {
     [/not in hand/, 'فما كوليه رجعت وما وصلتش في يدك'], [/already out/, 'كوليه خارجة من قبل في تورنيه مفتوحة'],
     [/not Confirmée/, 'كوليه موش جاهزة للخروج'], [/not allowed/, 'ما عندكش الحق'], [/run already closed/, 'التورنيه تسكّرت'],
     [/Invalid login/, 'الإيميل ولا الباسوورد غالط'], [/Email not confirmed/, 'لازم تثبّت الإيميل متاعك (شوف الماي)'],
-    [/unknown driver/, 'الليفرور موش مسجّل'],
+    [/unknown driver/, 'الليفرور موش مسجّل'], [/username taken/, 'اسم المستخدم هذا مستعمل'],
+    [/password too short/, 'الباسوورد لازم 6 حروف ولا أرقام على الأقل'], [/bad username/, 'اسم المستخدم: حروف لاتينية وأرقام برك (مثلا aymen)'],
   ];
   for (const [re, ar] of map) if (re.test(m)) return ar;
   return m;
@@ -71,7 +75,7 @@ function renderLogin(mode = 'in') {
   <form class="login" id="f">
     <div class="brand">دقلة الفوار</div>
     <p class="muted" style="margin:0">التوصيل · ${mode === 'in' ? 'ادخل لحسابك' : 'اعمل حساب جديد'}</p>
-    <div class="field"><label for="em">الإيميل</label><input class="input" id="em" type="email" autocomplete="email" required dir="ltr"></div>
+    <div class="field"><label for="em">${mode === 'in' ? 'اسم المستخدم ولا الإيميل' : 'الإيميل'}</label><input class="input" id="em" type="${mode === 'in' ? 'text' : 'email'}" autocomplete="username" autocapitalize="none" spellcheck="false" required dir="ltr"></div>
     <div class="field"><label for="pw">الباسوورد</label><input class="input" id="pw" type="password" autocomplete="${mode === 'in' ? 'current-password' : 'new-password'}" minlength="8" required dir="ltr"></div>
     <button class="btn" type="submit">${mode === 'in' ? 'ادخل' : 'اعمل الحساب'}</button>
     <button class="linkbtn" type="button" id="sw">${mode === 'in' ? 'أول مرة؟ اعمل حساب' : 'عندي حساب، نحب ندخل'}</button>
@@ -79,7 +83,7 @@ function renderLogin(mode = 'in') {
   document.getElementById('sw').onclick = () => renderLogin(mode === 'in' ? 'up' : 'in');
   document.getElementById('f').onsubmit = async (e) => {
     e.preventDefault();
-    const email = document.getElementById('em').value.trim();
+    const email = toEmail(document.getElementById('em').value.trim());
     const password = document.getElementById('pw').value;
     if (mode === 'in') {
       await run(async () => must(await sb.auth.signInWithPassword({ email, password })));
@@ -91,7 +95,7 @@ function renderLogin(mode = 'in') {
 }
 function renderNoAccess() {
   $app.innerHTML = `<div class="login"><div class="brand">دقلة الفوار</div>
-  <p>الحساب <b dir="ltr">${esc(S.me)}</b> موش مفعّل للتوصيل.</p>
+  <p>الحساب <b dir="ltr">${esc(uname(S.me))}</b> موش مفعّل للتوصيل.</p>
   <p class="muted">علي لازم يزيد الإيميل هذا في «الليفرورات».</p>
   <button class="btn sec" id="out">اخرج</button></div>`;
   document.getElementById('out').onclick = () => sb.auth.signOut();
@@ -233,7 +237,7 @@ async function ownerRun(body, runId) {
   const missing = t.ko.filter((i) => !i.returned_received).length;
   body.innerHTML = `
     <button class="linkbtn" id="back" style="align-self:flex-start">→ كل التورنيات</button>
-    <div class="card"><b>تورنيه ${fmtDate(r.run_date)} · ${esc(r.driver_email)}</b>
+    <div class="card"><b>تورنيه ${fmtDate(r.run_date)} · ${esc(uname(r.driver_email))}</b>
       <div class="grid3" style="text-align:center">
         <div class="stat" style="background:var(--sand)"><b>${t.n}</b><span class="muted" style="font-size:12px">خرجو</span></div>
         <div class="stat c-ok"><b>${t.done.length}</b><span style="font-size:12px">تليفراو</span></div>
@@ -322,7 +326,7 @@ async function ownerNew(body) {
   const ready = await run(async () => must(await sb.from('dlv_parcels').select('*').eq('status', 'Confirmée').order('updated_at'))) || [];
   body.innerHTML = `
     <div class="card"><div class="field"><label for="drv">الليفرور</label>
-      <select class="input" id="drv">${drivers.map((d) => `<option value="${esc(d.email)}">${esc(d.name)} · ${esc(d.email)}</option>`).join('')}</select></div>
+      <select class="input" id="drv">${drivers.map((d) => `<option value="${esc(d.email)}">${esc(d.name)} · ${esc(uname(d.email))}</option>`).join('')}</select></div>
       ${drivers.length ? '' : '<span class="warn">زيد ليفرور الأول من «الليفرورات»</span>'}
       <div class="field"><label for="day">النهار</label><input class="input" id="day" type="date" value="${today()}" dir="ltr"></div></div>
     <span class="label">${ready.length} كوليات قدم جاهزين (ثبّتت معاهم)</span>
@@ -358,15 +362,35 @@ async function ownerNew(body) {
 
 async function ownerStaff(body) {
   const staff = await run(async () => must(await sb.from('dlv_staff').select('*').order('created_at'))) || [];
-  body.innerHTML = `<div class="card"><table class="ls">${staff.map((s) => `<tr><td><b>${esc(s.name)}</b></td><td dir="ltr">${esc(s.email)}</td><td>${s.role === 'owner' ? 'صاحب' : 'ليفرور'}</td></tr>`).join('')}</table></div>
+  const drivers = staff.filter((s) => s.role === 'livreur');
+  body.innerHTML = `<div class="card"><table class="ls">${staff.map((s) => `<tr><td><b>${esc(s.name)}</b></td><td dir="ltr">${esc(uname(s.email))}</td><td>${s.role === 'owner' ? 'صاحب' : 'ليفرور'}</td></tr>`).join('')}</table></div>
     <form class="card" id="add"><b>زيد ليفرور</b>
+      <span class="muted" style="font-size:12px">ما يلزموش إيميل: يدخل باسم المستخدم والباسوورد اللي تحطهم هوني.</span>
       <div class="field"><label for="nm">الاسم</label><input class="input" id="nm" required></div>
-      <div class="field"><label for="em2">الإيميل متاعو (يعمل بيه حساب في التطبيق)</label><input class="input" id="em2" type="email" required dir="ltr"></div>
-      <button class="btn" type="submit">زيد</button></form>`;
+      <div class="field"><label for="un">اسم المستخدم (حروف لاتينية، مثلا aymen)</label><input class="input" id="un" required autocapitalize="none" spellcheck="false" autocomplete="off" dir="ltr"></div>
+      <div class="field"><label for="pw2">الباسوورد (6 على الأقل)</label><input class="input" id="pw2" type="text" minlength="6" required autocomplete="new-password" autocapitalize="none" spellcheck="false" dir="ltr"></div>
+      <button class="btn" type="submit">زيد</button></form>
+    ${drivers.length ? `<form class="card" id="reset"><b>بدّل باسوورد ليفرور</b>
+      <div class="field"><label for="ru">الليفرور</label><select class="input" id="ru">${drivers.map((d) => `<option value="${esc(uname(d.email))}">${esc(d.name)} · ${esc(uname(d.email))}</option>`).join('')}</select></div>
+      <div class="field"><label for="rp">الباسوورد الجديد</label><input class="input" id="rp" type="text" minlength="6" required autocomplete="new-password" autocapitalize="none" spellcheck="false" dir="ltr"></div>
+      <button class="btn sec" type="submit">بدّل</button></form>` : ''}`;
+  const call = async (payload) => {
+    const { data, error } = await sb.functions.invoke('dlv-create-driver', { body: payload });
+    if (error) { let msg = error.message; try { msg = (await error.context.json()).error || msg; } catch (_) { msg = error.message; } throw new Error(msg); }
+    return data;
+  };
   body.querySelector('#add').onsubmit = async (e) => {
     e.preventDefault();
-    const name = body.querySelector('#nm').value.trim(); const email = body.querySelector('#em2').value.trim().toLowerCase();
-    if (await run(async () => must(await sb.from('dlv_staff').insert({ name, email, role: 'livreur' })), 'تزاد') !== undefined) ownerStaff(body);
+    const name = body.querySelector('#nm').value.trim();
+    const username = body.querySelector('#un').value.trim().toLowerCase();
+    const password = body.querySelector('#pw2').value;
+    if (await run(() => call({ action: 'create', name, username, password }), `تزاد · يدخل بـ ${username}`) !== undefined) ownerStaff(body);
+  };
+  const rf = body.querySelector('#reset');
+  if (rf) rf.onsubmit = async (e) => {
+    e.preventDefault();
+    const username = body.querySelector('#ru').value; const password = body.querySelector('#rp').value;
+    if (await run(() => call({ action: 'reset', username, password }), 'تبدّل الباسوورد') !== undefined) ownerStaff(body);
   };
 }
 
