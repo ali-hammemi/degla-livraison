@@ -32,6 +32,8 @@ function errMsg(e) {
     [/not Confirmée/, 'كوليه موش جاهزة للخروج'], [/not allowed/, 'ما عندكش الحق'], [/run already closed/, 'التورنيه تسكّرت'],
     [/Invalid login/, 'الإيميل ولا الباسوورد غالط'], [/Email not confirmed/, 'لازم تثبّت الإيميل متاعك (شوف الماي)'],
     [/unknown driver/, 'الليفرور موش مسجّل'], [/username taken/, 'اسم المستخدم هذا مستعمل'],
+    [/gemini key missing/, 'مفتاح Gemini مازال ما تحطّش في Supabase'], [/gemini key rejected/, 'Gemini رفض المفتاح ولا التصويرة'],
+    [/gemini busy/, 'Gemini مشغول (الحد متاع البلاش): استنى دقيقة وعاود'], [/gemini (failed|unreadable)/, 'ما نجمتش نقرا التصويرة: عاود صوّرها أوضح'],
     [/password too short/, 'الباسوورد لازم 6 حروف ولا أرقام على الأقل'], [/bad username/, 'اسم المستخدم: حروف لاتينية وأرقام برك (مثلا aymen)'],
   ];
   for (const [re, ar] of map) if (re.test(m)) return ar;
@@ -314,11 +316,43 @@ function parseCsv(text) {
     }
     out.push(cur.trim()); rows.push(out);
   }
-  if (rows[0] && /bl|phone|tel/i.test(rows[0].join(' '))) rows.shift();
-  return rows.map(([bl, customer_name, phone, address, zone, product, amount, shop]) => ({
-    bl: bl || null, customer_name: customer_name || '', phone: (phone || '').replace(/[^\d/ ]/g, '').trim(), address: address || '',
-    zone: zone || '', product: product || '', amount: Number(String(amount || '0').replace(',', '.')) || 0, shop: shop || 'Deglet elfawar',
-  })).filter((r) => r.phone);
+  if (rows[0] && /^bl$/i.test(rows[0][0] || '')) rows.shift();
+  return rows.map(([bl, customer_name, phone, address, zone, product, amount, shop]) => {
+    const [p1, p2] = (phone || '').split('/').map((x) => x.replace(/[^\d ]/g, '').trim());
+    return {
+      bl: bl || null, customer_name: customer_name || '', phone: p1 || '', phone2: p2 || null, address: address || '',
+      zone: zone || '', product: product || '', amount: Number(String(amount || '0').replace(',', '.')) || 0, shop: shop || 'Deglet elfawar',
+    };
+  }).filter((r) => r.phone);
+}
+
+// ---------- bordereau photos (read by Gemini in the dlv-read-bordereau function) ----------
+const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+function slipToCsv(r) {
+  const product = r.quantity > 1 ? `${r.product} ×${r.quantity}` : r.product;
+  const phone = r.phone2 ? `${r.phone} / ${r.phone2}` : r.phone;
+  return [r.bl, r.customer_name, phone, r.address, r.zone, product, r.amount, r.shop].map(csvCell).join(',');
+}
+const UNCLEAR = { bl: 'رقم BL', phone: 'التليفون', phone2: 'التليفون 2', amount: 'السوم', customer_name: 'الاسم', address: 'العنوان', zone: 'المنطقة', product: 'البرودوي' };
+function slipCard(r) {
+  const warns = [...new Set(r.unclear || [])].map((f) => `${UNCLEAR[f] || f} موش واضح`);
+  if (r.open_ok === false) warns.push('Ouvrir le colis: Non (ما يتحلّش قبل الخلاص)');
+  return `<div class="card" style="${warns.length ? 'border:2px solid var(--ko)' : ''}">
+    <div style="display:flex;justify-content:space-between;gap:8px"><span class="name">${nm(r.customer_name)}</span><span class="amt">${m(r.amount)}</span></div>
+    <span class="sub" style="white-space:normal">${esc(r.zone || r.address)} · <bdi dir="ltr">${esc(r.phone)}</bdi> · ${esc(r.product)}${r.bl ? ` · <bdi dir="ltr">BL ${esc(r.bl)}</bdi>` : ''}</span>
+    ${r.shop && r.shop !== 'Deglet elfawar' ? `<span class="chip c-cream" style="align-self:flex-start">${esc(r.shop)}</span>` : ''}
+    ${warns.map((w) => `<span class="warn" style="text-align:right">⚠ ${esc(w)}: ثبّت في السطر اللوطة</span>`).join('')}</div>`;
+}
+async function readSlip(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const image = c.toDataURL('image/jpeg', 0.85).split(',')[1];
+  const { data, error } = await sb.functions.invoke('dlv-read-bordereau', { body: { image, mime: 'image/jpeg' } });
+  if (error) { let msg = error.message; try { msg = (await error.context.json()).error || msg; } catch (_) { msg = error.message; } throw new Error(msg); }
+  return data;
 }
 
 async function ownerNew(body) {
@@ -332,13 +366,35 @@ async function ownerNew(body) {
     <span class="label">${ready.length} كوليات قدم جاهزين (ثبّتت معاهم)</span>
     ${ready.map((p) => `<label class="card check" style="flex-direction:row"><input type="checkbox" data-old="${p.id}" checked>
       <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span><span class="sub">${esc(p.zone || p.address)}</span></span></label>`).join('')}
-    <span class="label">كوليات جدد: الصق الـ CSV (نبعثهولك من تصاور البوردورويات)</span>
+    <span class="label">كوليات جدد</span>
+    <label class="btn sec" for="cam" style="display:flex;align-items:center;justify-content:center;gap:8px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>صوّر البوردورويات</label>
+    <input id="cam" type="file" accept="image/*" multiple hidden>
+    <div id="scan" style="display:flex;flex-direction:column;gap:8px"></div>
+    <span class="muted" style="font-size:12px">كل بوردورو يتقرا ويتزاد سطر في الخانة اللوطة. ثبّت الأسامي والنمر والسوم قبل ما تخرّج.</span>
     <div class="card"><textarea class="input" id="csv" placeholder="bl,name,phone,address,zone,product,amount,shop"></textarea>
       <span class="muted" style="font-size:12px">الترتيب: bl, الاسم, التليفون, العنوان, المنطقة, البرودوي, السوم, الحانوت. السطور تتحط في الترتيب اللي تلصقها بيه.</span>
       <span id="prev" class="muted" style="font-size:13px"></span></div>
     <div class="foot"><div class="in"><button class="btn" id="go" ${drivers.length ? '' : 'disabled'}>خرّج التورنيه</button></div></div>`;
   const csv = body.querySelector('#csv'); const prev = body.querySelector('#prev');
   csv.oninput = () => { const r = parseCsv(csv.value); prev.textContent = r.length ? `${r.length} كوليات · ${dt(r.reduce((s, x) => s + x.amount, 0))}` : ''; };
+  const cam = body.querySelector('#cam'); const scan = body.querySelector('#scan');
+  cam.onchange = async () => {
+    const files = [...cam.files]; cam.value = '';
+    for (let i = 0; i < files.length; i++) {
+      const st = document.createElement('div');
+      st.className = 'card muted'; st.textContent = `نقرا البوردورو ${i + 1} / ${files.length}…`; scan.appendChild(st);
+      const res = await run(() => readSlip(files[i]));
+      st.remove();
+      if (!res) continue;
+      if (!res.rows.length) { toast(`التصويرة ${i + 1}: ما لقيتش فيها بوردورو`); continue; }
+      for (const r of res.rows) {
+        if (r.bl && parseCsv(csv.value).some((x) => x.bl === r.bl)) { toast(`BL ${r.bl} مصوّر من قبل`); continue; }
+        csv.value = (csv.value.trim() ? csv.value.trim() + '\n' : '') + slipToCsv(r);
+        scan.insertAdjacentHTML('beforeend', slipCard(r));
+      }
+      csv.oninput();
+    }
+  };
   body.querySelector('#go').onclick = async () => {
     const driver = body.querySelector('#drv').value; const day = body.querySelector('#day').value;
     const oldIds = [...body.querySelectorAll('[data-old]:checked')].map((c) => Number(c.dataset.old));
