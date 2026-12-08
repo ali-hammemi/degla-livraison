@@ -34,6 +34,7 @@ function errMsg(e) {
     [/unknown driver/, 'الليفرور موش مسجّل'], [/username taken/, 'اسم المستخدم هذا مستعمل'],
     [/gemini key missing/, 'مفتاح Gemini مازال ما تحطّش في Supabase'], [/gemini key rejected/, 'Gemini رفض المفتاح ولا التصويرة'],
     [/gemini busy/, 'Gemini مشغول (الحد متاع البلاش): استنى دقيقة وعاود'], [/gemini (failed|unreadable)/, 'ما نجمتش نقرا التصويرة: عاود صوّرها أوضح'],
+    [/run not found/, 'التورنيه هاذي ما عادش موجودة'],
     [/password too short/, 'الباسوورد لازم 6 حروف ولا أرقام على الأقل'], [/bad username/, 'اسم المستخدم: حروف لاتينية وأرقام برك (مثلا aymen)'],
   ];
   for (const [re, ar] of map) if (re.test(m)) return ar;
@@ -261,8 +262,11 @@ async function ownerRun(body, runId) {
       <input class="input" id="cash" type="number" step="0.001" inputmode="decimal" value="${t.net.toFixed(3)}" dir="ltr"></div>
       ${missing ? `<span class="warn">${missing} كوليه رجعت وما وصلتش في يدك: ما تنجمش تأكّد</span>` : ''}
       <button class="btn" id="settle" ${missing ? 'disabled' : ''}>نأكّد المحاسبة ونسكّر التورنيه</button></div>` : ''}
-    ${r.state === 'en_cours' ? `<span class="muted center" style="font-size:13px">أيمن مازال ما سكّرش النهار. تنجم تسكّر كوليه في بلاصتو كان قالهالك بالتليفون.</span>` : ''}`;
+    ${r.state === 'en_cours' ? `<span class="muted center" style="font-size:13px">أيمن مازال ما سكّرش النهار. تنجم تسكّر كوليه في بلاصتو كان قالهالك بالتليفون.</span>` : ''}
+    ${r.state !== 'cloturee' ? `<button class="btn sec" id="delrun" style="color:var(--ko);border-color:var(--ko)">فسخ التورنيه</button>` : ''}`;
   body.querySelector('#back').onclick = () => { S.runId = null; renderOwner(); };
+  const del = body.querySelector('#delrun');
+  if (del) del.onclick = () => deleteRunSheet(r, t.n);
   body.querySelectorAll('[data-ret]').forEach((c) => c.onchange = async () => {
     await run(async () => must(await sb.rpc('dlv_mark_returned', { p_item: Number(c.dataset.ret), p_received: c.checked })));
     ownerRun(body, runId);
@@ -275,6 +279,27 @@ async function ownerRun(body, runId) {
     if (Math.abs(diff) > 0.0005 && !confirm(`المبلغ ${dt(cash)} موش كيف ${dt(t.net)} (فرق ${dt(diff)}). نكمّل؟`)) return;
     if (await run(async () => must(await sb.rpc('dlv_settle', { p_run: runId, p_cash: cash })), 'تسكّرت التورنيه') !== undefined) ownerRun(body, runId);
   };
+}
+
+// Owner only (the server refuses drivers too): cancel a run that is not settled yet.
+function deleteRunSheet(r, n) {
+  const el = document.createElement('div');
+  el.className = 'sheet';
+  el.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="فسخ التورنيه">
+    <div class="name" style="font-size:19px">فسخ تورنيه ${fmtDate(r.run_date)} · ${esc(uname(r.driver_email))}</div>
+    <span class="muted" style="font-size:14px">التورنيه تتنحّى من عند أيمن. شنوة نعملو بالـ ${n} كوليات اللي فيها؟</span>
+    <button class="btn" data-drop="0">رجّعهم جاهزين لتورنيه أخرى</button>
+    <button class="btn ko" data-drop="1">امسحهم نهائيًا (كانو تجربة)</button>
+    <button class="btn sec" id="cancel">رجوع</button></div>`;
+  el.onclick = (e) => { if (e.target === el) el.remove(); };
+  el.querySelector('#cancel').onclick = () => el.remove();
+  el.querySelectorAll('[data-drop]').forEach((b) => b.onclick = async () => {
+    const drop = b.dataset.drop === '1';
+    if (drop && !confirm(`تمسح التورنيه و${n} كوليات نهائيًا؟ ما تنجمش ترجّعهم.`)) return;
+    const ok = await run(async () => must(await sb.rpc('dlv_delete_run', { p_run: r.id, p_drop_parcels: drop })), drop ? 'تمسحت التورنيه والكوليات' : 'تفسخت التورنيه، الكوليات رجعو جاهزين');
+    if (ok !== undefined) { el.remove(); S.runId = null; renderOwner(); }
+  });
+  document.body.appendChild(el);
 }
 
 async function ownerCalls(body) {
