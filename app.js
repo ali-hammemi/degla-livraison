@@ -19,6 +19,56 @@ const m = (n) => `<bdi>${dt(n)}</bdi>`;
 const nm = (v) => `<bdi>${esc(v || '—')}</bdi>`;
 const today = () => new Date().toISOString().slice(0, 10);
 const fmtDate = (d) => (d ? d.split('-').reverse().slice(0, 2).join('/') : '');
+// Clock time in Tunis, e.g. 14:32 (when the driver recorded the status).
+const hhmm = (ts) => (ts ? new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Tunis' }) : '');
+
+// ---------- route order: one loop around Grand Tunis, starting from Ben Arous ----------
+// Each entry: [rank, words]. Specific places are checked before the big city names,
+// so "Bou Mhel ... Ben Arous" lands on Bou Mhel, not on Ben Arous centre.
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const ROUTE = [
+  [12, ['medina jedida', 'medina el jedida', 'nouvelle medina', 'nouvelle madina', 'المدينه الجديده']],
+  [14, ['mourouj', 'المروج']],
+  [16, ['mohamedia', 'المحمديه']],
+  [17, ['fouchana', 'فوشانه']],
+  [20, ['bou mhel', 'boumhel', 'bassatine', 'بومهل', 'البساتين']],
+  [22, ['ezzahra', 'ezahra', 'الزهراء']],
+  [24, ['hammam lif', 'hammam_lif', 'حمام الانف']],
+  [25, ['hammam chott', 'borj cedria', 'حمام الشط', 'برج السدريه']],
+  [28, ['rades', 'رادس']],
+  [32, ['lac 1', 'lac 2', 'berges du lac', 'البحيره']],
+  [34, ['kram', 'الكرم']],
+  [35, ['goulette', 'حلق الوادي']],
+  [36, ['carthage', 'sidi bou said', 'قرطاج', 'سيدي بوسعيد']],
+  [37, ['marsa', 'المرسي']],
+  [38, ['gammarth', 'قمرت']],
+  [40, ['aouina', 'ain zaghouan', 'العوينه', 'عين زغوان']],
+  [42, ['soukra', 'borj louzir', 'chotrana', 'السكره', 'برج الوزير', 'الشطرانه']],
+  [44, ['ghazela', 'gazelle', 'raoued', 'nkhilet', 'nkhilat', 'الغزاله', 'رواد', 'النخيلات']],
+  [47, ['ennasr', 'nasr', 'النصر']],
+  [48, ['manar', 'المنار']],
+  [50, ['menzah', 'المنزه']],
+  [52, ['ettahrir', 'tahrir', 'mutuelleville', 'el khadra', 'belvedere', 'التحرير', 'الخضراء']],
+  [54, ['bardo', 'khaznadar', 'باردو', 'خزندار']],
+  [56, ['manouba', 'mannouba', 'den den', 'oued ellil', 'douar hicher', 'منوبه', 'دندان', 'وادي الليل', 'دوار هيشر']],
+  [58, ['zouhour', 'ezzouhour', 'hrairia', 'sidi hassine', 'الزهور', 'الزهروني', 'الحرايريه', 'سيدي حسين']],
+  [60, ['mellassine', 'malassine', 'sijoumi', 'ibn sina', 'ouardia', 'jebel jelloud', 'الملاسين', 'السيجومي', 'ابن سينا', 'الورديه', 'جبل الجلود']],
+  [62, ['montfleury', 'monfleury', 'sidi el bechir', 'sidi bechir', 'bab jedid', 'kasbah', 'مونفلوري', 'سيدي البشير', 'باب الجديد', 'القصبه']],
+  [64, ['bab saadoun', 'bab souika', 'bab el khadra', 'bab bhar', 'lafayette', 'passage', 'centre ville', 'باب سعدون', 'باب سويقه', 'باب الخضراء', 'باب بحر']],
+  [70, ['megrine', 'مقرين']],
+  // fallbacks: only the governorate is known
+  [10, ['ben arous', 'benarous', 'بن عروس']],
+  [46, ['ariana', 'اريانه']],
+  [57, ['manouba', 'منوبه']],
+  [66, ['tunis', 'تونس']],
+].map(([rank, words]) => [rank, words.map(norm)]);
+function routeRank(p) {
+  const t = ` ${norm(`${p.address || ''} ${p.zone || ''}`)} `;
+  for (const [rank, words] of ROUTE) if (words.some((w) => t.includes(` ${w} `) || t.includes(` ${w}`))) return rank;
+  return 99; // unknown place: goes last, the owner sees it at the bottom
+}
+const byRoute = (list) => list.map((p, i) => ({ p, i, r: routeRank(p) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.p);
 function toast(msg) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.classList.add('show');
@@ -52,8 +102,9 @@ const icon = {
 };
 function chipFor(it) {
   if (!it.outcome) return '<span class="chip c-wait">بلا حالة</span>';
-  if (it.outcome === 'livre') return '<span class="chip c-ok">تليفرات</span>';
-  return '<span class="chip c-ko">ما تليفراتش</span>';
+  const at = it.closed_at ? ` · <bdi>${hhmm(it.closed_at)}</bdi>` : '';
+  if (it.outcome === 'livre') return `<span class="chip c-ok">تليفرات${at}</span>`;
+  return `<span class="chip c-ko">ما تليفراتش${at}</span>`;
 }
 
 // ---------- auth ----------
@@ -107,7 +158,7 @@ function renderNoAccess() {
 // ---------- data ----------
 async function loadRunItems(runId) {
   return must(await sb.from('dlv_run_items')
-    .select('id,position,outcome,reason,reason_note,returned_received,parcel:dlv_parcels(id,bl,customer_name,phone,phone2,address,zone,product,amount,shop)')
+    .select('id,position,outcome,reason,reason_note,closed_at,returned_received,parcel:dlv_parcels(id,bl,customer_name,phone,phone2,address,zone,product,amount,shop)')
     .eq('run_id', runId).order('position'));
 }
 function totals(items, fee = FEE_PER_DELIVERY) {
@@ -256,7 +307,7 @@ async function ownerRun(body, runId) {
         <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(i.parcel.zone)} · ${esc(REASON[i.reason] || '')}</span></span><span class="muted">${m(i.parcel.amount)}</span></label>`).join('')}</div>` : ''}
     <span class="label">كل الكوليات</span>
     ${items.map((it) => `<button class="item" data-it="${it.id}" ${r.state === 'en_cours' ? '' : 'disabled'}><span class="num">${it.position}</span>
-      <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span><span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${esc(it.parcel.phone)}</span></span>
+      <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span><span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${esc(it.parcel.phone)}${it.reason ? ' · ' + esc(REASON[it.reason] || it.reason) : ''}${it.reason_note ? ' · ' + esc(it.reason_note) : ''}</span></span>
       <span class="side"><span class="amt">${m(it.parcel.amount)}</span>${chipFor(it)}</span></button>`).join('')}
     ${r.state === 'a_verifier' ? `<div class="card"><div class="field"><label for="cash">قداش عطاك أيمن بالحق؟</label>
       <input class="input" id="cash" type="number" step="0.001" inputmode="decimal" value="${t.net.toFixed(3)}" dir="ltr"></div>
@@ -395,7 +446,7 @@ async function ownerNew(body) {
     <label class="btn sec" for="cam" style="display:flex;align-items:center;justify-content:center;gap:8px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>صوّر البوردورويات</label>
     <input id="cam" type="file" accept="image/*" multiple hidden>
     <div id="scan" style="display:flex;flex-direction:column;gap:8px"></div>
-    <span class="muted" style="font-size:12px">كل بوردورو يتقرا ويتزاد سطر في الخانة اللوطة. ثبّت الأسامي والنمر والسوم قبل ما تخرّج.</span>
+    <span class="muted" style="font-size:12px">كل بوردورو يتقرا ويتزاد سطر في الخانة اللوطة. ثبّت الأسامي والنمر والسوم قبل ما تخرّج. التورنيه تترتّب وحدها حسب الطريق من بن عروس.</span>
     <div class="card"><textarea class="input" id="csv" placeholder="bl,name,phone,address,zone,product,amount,shop"></textarea>
       <span class="muted" style="font-size:12px">الترتيب: bl, الاسم, التليفون, العنوان, المنطقة, البرودوي, السوم, الحانوت. السطور تتحط في الترتيب اللي تلصقها بيه.</span>
       <span id="prev" class="muted" style="font-size:13px"></span></div>
@@ -422,20 +473,22 @@ async function ownerNew(body) {
   };
   body.querySelector('#go').onclick = async () => {
     const driver = body.querySelector('#drv').value; const day = body.querySelector('#day').value;
-    const oldIds = [...body.querySelectorAll('[data-old]:checked')].map((c) => Number(c.dataset.old));
+    const oldIds = new Set([...body.querySelectorAll('[data-old]:checked')].map((c) => Number(c.dataset.old)));
     const rows = parseCsv(csv.value);
-    if (!oldIds.length && !rows.length) return toast('ما فما حتى كوليه');
+    if (!oldIds.size && !rows.length) return toast('ما فما حتى كوليه');
     const res = await run(async () => {
-      let newIds = [];
+      let fresh = [];
       if (rows.length) {
         const bls = rows.map((r) => r.bl).filter(Boolean);
         if (bls.length) {
           const dup = must(await sb.from('dlv_parcels').select('bl').in('bl', bls));
           if (dup.length) throw new Error('البوردورو موجود من قبل: ' + dup.map((d) => d.bl).join(', '));
         }
-        newIds = must(await sb.from('dlv_parcels').insert(rows).select('id')).map((x) => x.id);
+        fresh = must(await sb.from('dlv_parcels').insert(rows).select('id,address,zone'));
       }
-      return must(await sb.rpc('dlv_create_run', { p_driver: driver, p_date: day, p_parcel_ids: [...oldIds, ...newIds] }));
+      // Order the whole run by route, starting from Ben Arous.
+      const all = byRoute([...ready.filter((p) => oldIds.has(p.id)), ...fresh]);
+      return must(await sb.rpc('dlv_create_run', { p_driver: driver, p_date: day, p_parcel_ids: all.map((p) => p.id) }));
     }, 'التورنيه خرجت');
     if (res !== undefined) { S.tab = 'runs'; S.runId = res; renderOwner(); }
   };
