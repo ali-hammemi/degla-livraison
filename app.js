@@ -158,8 +158,15 @@ function renderNoAccess() {
 // ---------- data ----------
 async function loadRunItems(runId) {
   return must(await sb.from('dlv_run_items')
-    .select('id,position,outcome,reason,reason_note,closed_at,returned_received,parcel:dlv_parcels(id,bl,customer_name,phone,phone2,address,zone,product,amount,shop)')
+    .select('id,position,outcome,reason,reason_note,closed_at,returned_received,parcel:dlv_parcels(id,bl,customer_name,phone,phone2,address,zone,product,amount,shop,tries:dlv_run_items(outcome))')
     .eq('run_id', runId).order('position'));
+}
+// Same rule as dlv_settle on the server: where a returned parcel goes once the run is settled.
+function nextStep(i) {
+  const fails = (i.parcel.tries || []).filter((t) => t.outcome === 'non_livre').length;
+  if (fails >= 2) return '<b style="color:var(--ko)">ريتور نهائي (ثاني مرة ترجع)</b>';
+  if (i.reason === 'autre_jour') return '<b style="color:var(--ok)">ترجع للجاهزين وتخرج من جديد</b>';
+  return 'تتحطّ في «لازم نتلفن»';
 }
 function totals(items, fee = FEE_PER_DELIVERY) {
   const done = items.filter((i) => i.outcome === 'livre');
@@ -304,7 +311,7 @@ async function ownerRun(body, runId) {
       ${r.state === 'cloturee' ? `<div class="r"><span>عطاك فعلاً</span><b>${m(r.cash_received)}</b></div>` : ''}</div>
     ${t.ko.length ? `<div class="card"><span class="label" style="margin:0">الكوليات اللي رجعو: علّم كي توصل في يدك</span>
       ${t.ko.map((i) => `<label class="check"><input type="checkbox" data-ret="${i.id}" ${i.returned_received ? 'checked' : ''} ${r.state === 'a_verifier' ? '' : 'disabled'}>
-        <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(i.parcel.zone)} · ${esc(REASON[i.reason] || '')}</span></span><span class="muted">${m(i.parcel.amount)}</span></label>`).join('')}</div>` : ''}
+        <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(i.parcel.zone)} · ${esc(REASON[i.reason] || '')}</span>${r.state !== 'cloturee' ? `<span style="font-size:12px;color:var(--muted)">بعد المحاسبة: ${nextStep(i)}</span>` : ''}</span><span class="muted">${m(i.parcel.amount)}</span></label>`).join('')}</div>` : ''}
     <span class="label">كل الكوليات</span>
     ${items.map((it) => `<button class="item" data-it="${it.id}" ${r.state === 'en_cours' ? '' : 'disabled'}><span class="num">${it.position}</span>
       <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span><span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${esc(it.parcel.phone)}${it.reason ? ' · ' + esc(REASON[it.reason] || it.reason) : ''}${it.reason_note ? ' · ' + esc(it.reason_note) : ''}</span></span>
@@ -353,31 +360,72 @@ function deleteRunSheet(r, n) {
   document.body.appendChild(el);
 }
 
+// Why the parcel came back, as Aymen recorded it on his last try.
+const lastFail = (p) => (p.items || []).filter((i) => i.outcome === 'non_livre').sort((x, y) => String(y.closed_at).localeCompare(String(x.closed_at)))[0];
+const failNote = (p) => { const f = lastFail(p); if (!f) return esc(p.note || ''); return [esc(REASON[f.reason] || f.reason || ''), f.reason_note ? esc(f.reason_note) : '', f.closed_at ? `<bdi>${fmtDate(f.closed_at.slice(0, 10))} ${hhmm(f.closed_at)}</bdi>` : ''].filter(Boolean).join(' · '); };
+const tries = (p) => (p.items || []).length;
+
+// Returned parcels: Ali calls, then decides. Rules (server side, dlv_settle):
+// 2nd failed delivery -> final return; "another day" -> straight back to the ready list; the rest land here.
 async function ownerCalls(body) {
-  const list = await run(async () => must(await sb.from('dlv_parcels').select('*').eq('status', 'À contacter').order('updated_at'))) || [];
+  const sel = '*, items:dlv_run_items(outcome,reason,reason_note,closed_at)';
+  const list = await run(async () => must(await sb.from('dlv_parcels').select(sel).eq('status', 'À contacter').order('updated_at'))) || [];
   const ready = await run(async () => must(await sb.from('dlv_parcels').select('id').eq('status', 'Confirmée'))) || [];
-  body.innerHTML = `<div class="chips"><span class="chip c-ko">${list.length} لازم نتلفنلهم</span><span class="chip c-ok">${ready.length} جاهزين لتورنيه جاية</span></div>
+  const back = await run(async () => must(await sb.from('dlv_parcels').select(sel).eq('status', 'Retournée').order('updated_at', { ascending: false }).limit(15))) || [];
+  body.innerHTML = `<div class="chips"><span class="chip c-ko">${list.length} لازم نتلفنلهم</span><span class="chip c-ok">${ready.length} جاهزين لتورنيه جاية</span><span class="chip c-cream">${back.length} ريتور نهائي</span></div>
+    <span class="muted" style="font-size:12px">اللي طلب نهار آخر يرجع وحدو للجاهزين. اللي فشلت معاه المرة الثانية يولّي ريتور نهائي وحدو. الباقي تلقاهم هوني.</span>
     ${list.length ? '' : '<p class="muted center pad">ما فما حتى كليان تستنّى تليفون.</p>'}
     ${list.map((p) => {
       const last = p.call_attempts >= 1;
       return `<div class="card" style="${last ? 'border:2px solid var(--ko)' : ''}">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
           <div class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span>
-            <span class="sub">${esc(p.zone || p.address)} · ${esc(REASON[(p.note || '').split(' ')[0]] || p.note || '')}</span>
-            ${last ? '<span style="color:var(--ko);font-weight:700;font-size:12px">محاولة أخيرة: ما ردّش يولّي ريتور</span>' : ''}</div>
-          <span class="dots" aria-label="محاولة ${p.call_attempts + 1} من 2"><i class="f"></i><i class="${last ? 'f' : ''}"></i></span></div>
+            <span class="sub" style="white-space:normal">${esc(p.zone || p.address)} · ${esc(p.product)}</span>
+            <span style="font-size:13px;color:var(--ko)">رجعت: ${failNote(p)}</span>
+            <span class="muted" style="font-size:12px">خرجت ${tries(p)} مرة${tries(p) >= 1 ? ' · كان تخرج وترجع مرة أخرى تولّي ريتور نهائي' : ''}</span>
+            ${last ? '<span style="color:var(--ko);font-weight:700;font-size:12px">آخر تليفون: كان ما ردّش يولّي ريتور</span>' : ''}</div>
+          <span class="dots" aria-label="تليفون ${p.call_attempts + 1} من 2"><i class="f"></i><i class="${last ? 'f' : ''}"></i></span></div>
         <a class="call" href="tel:${esc(p.phone)}">${icon.tel} ${esc(p.phone)}</a>
+        ${p.phone2 ? `<a class="call" href="tel:${esc(p.phone2)}">${icon.tel} ${esc(p.phone2)}</a>` : ''}
         <div class="grid3">
-          <button class="btn sm ok" data-call="dispo" data-p="${p.id}">ديسپونيبل غدوة</button>
+          <button class="btn sm ok" data-again="${p.id}">يخرج غدوة</button>
           <button class="btn sm sec" data-call="nrp" data-p="${p.id}">ما ردّش</button>
-          <button class="btn sm ko" data-call="retour" data-p="${p.id}">ريتور</button></div></div>`;
-    }).join('')}`;
+          <button class="btn sm ko" data-call="retour" data-p="${p.id}">ريتور نهائي</button></div></div>`;
+    }).join('')}
+    ${back.length ? `<span class="label">آخر الريتورات النهائية</span><div class="card">${back.map((p) => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:14px"><span><b>${nm(p.customer_name)}</b> · ${esc(p.zone || '')}<br><span class="muted" style="font-size:12px">${failNote(p)}</span></span><span class="muted">${m(p.amount)}</span></div>`).join('<hr style="border:0;border-top:1px solid var(--line);margin:6px 0">')}</div>` : ''}`;
   body.querySelectorAll('[data-call]').forEach((b) => b.onclick = async () => {
     const res = b.dataset.call;
-    if (res === 'retour' && !confirm('ريتور نهائي؟')) return;
-    const msg = { dispo: 'تحطّت في تورنيه جاية', nrp: 'تسجّلت المحاولة', retour: 'ولّات ريتور' }[res];
-    if (await run(async () => must(await sb.rpc('dlv_record_call', { p_parcel: Number(b.dataset.p), p_result: res, p_note: null })), msg) !== undefined) ownerCalls(body);
+    if (res === 'retour' && !confirm('ريتور نهائي؟ الكوليه ما عادش تخرج.')) return;
+    const msg = { nrp: 'تسجّلت المحاولة', retour: 'ولّات ريتور نهائي' }[res];
+    if (await run(async () => must(await sb.rpc('dlv_call_result', { p_parcel: Number(b.dataset.p), p_result: res })), msg) !== undefined) ownerCalls(body);
   });
+  body.querySelectorAll('[data-again]').forEach((b) => b.onclick = () => againSheet(list.find((p) => p.id == b.dataset.again), () => ownerCalls(body)));
+}
+
+// "Goes out again": the customer may want something else, so the product and price can change here.
+function againSheet(p, after) {
+  const el = document.createElement('div');
+  el.className = 'sheet';
+  el.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="يخرج غدوة">
+    <div class="name" style="font-size:19px">${nm(p.customer_name)}</div>
+    <span class="muted" style="font-size:14px">الكوليه ترجع للجاهزين وتخرج في التورنيه الجاية. كان الكليان حب حاجة أخرى، بدّل البرودوي والسوم.</span>
+    <div class="field"><label for="ag-prod">البرودوي</label><input class="input" id="ag-prod" value="${esc(p.product)}"></div>
+    <div class="field"><label for="ag-amt">السوم (د)</label><input class="input" id="ag-amt" type="number" step="0.001" inputmode="decimal" dir="ltr" value="${Number(p.amount)}"></div>
+    <div class="field"><label for="ag-note">ملاحظة لأيمن (اختياري)</label><input class="input" id="ag-note" placeholder="مثلا: بعد الـ 5 عشية"></div>
+    <span class="muted" style="font-size:12px">كان بدّلت البرودوي ولا السوم، بدّل زادة البوردورو عند FIABILO.</span>
+    <button class="btn ok" id="ag-go">يخرج غدوة</button>
+    <button class="btn sec" id="ag-cancel">رجوع</button></div>`;
+  el.onclick = (e) => { if (e.target === el) el.remove(); };
+  el.querySelector('#ag-cancel').onclick = () => el.remove();
+  el.querySelector('#ag-go').onclick = async () => {
+    const product = el.querySelector('#ag-prod').value.trim();
+    const amount = Number(String(el.querySelector('#ag-amt').value).replace(',', '.'));
+    if (!(amount >= 0)) return toast('السوم موش صحيح');
+    const note = el.querySelector('#ag-note').value.trim();
+    const ok = await run(async () => must(await sb.rpc('dlv_call_result', { p_parcel: p.id, p_result: 'dispo', p_note: note || null, p_product: product || null, p_amount: amount })), 'رجعت للجاهزين، تخرج في التورنيه الجاية');
+    if (ok !== undefined) { el.remove(); after(); }
+  };
+  document.body.appendChild(el);
 }
 
 function parseCsv(text) {
@@ -433,7 +481,7 @@ async function readSlip(file) {
 
 async function ownerNew(body) {
   const drivers = await run(async () => must(await sb.from('dlv_staff').select('*').eq('role', 'livreur'))) || [];
-  const ready = await run(async () => must(await sb.from('dlv_parcels').select('*').eq('status', 'Confirmée').order('updated_at'))) || [];
+  const ready = await run(async () => must(await sb.from('dlv_parcels').select('*, items:dlv_run_items(outcome,reason,reason_note,closed_at)').eq('status', 'Confirmée').order('updated_at'))) || [];
   body.innerHTML = `
     <div class="card"><div class="field"><label for="drv">الليفرور</label>
       <select class="input" id="drv">${drivers.map((d) => `<option value="${esc(d.email)}">${esc(d.name)} · ${esc(uname(d.email))}</option>`).join('')}</select></div>
@@ -441,7 +489,8 @@ async function ownerNew(body) {
       <div class="field"><label for="day">النهار</label><input class="input" id="day" type="date" value="${today()}" dir="ltr"></div></div>
     <span class="label">${ready.length} كوليات قدم جاهزين (ثبّتت معاهم)</span>
     ${ready.map((p) => `<label class="card check" style="flex-direction:row"><input type="checkbox" data-old="${p.id}" checked>
-      <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span><span class="sub">${esc(p.zone || p.address)}</span></span></label>`).join('')}
+      <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span><span class="sub">${esc(p.zone || p.address)}</span>
+        ${tries(p) ? `<span style="font-size:12px;color:var(--ko)">المحاولة ${tries(p) + 1} · رجعت: ${failNote(p)}</span>` : ''}</span></label>`).join('')}
     <span class="label">كوليات جدد</span>
     <label class="btn sec" for="cam" style="display:flex;align-items:center;justify-content:center;gap:8px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>صوّر البوردورويات</label>
     <input id="cam" type="file" accept="image/*" multiple hidden>
