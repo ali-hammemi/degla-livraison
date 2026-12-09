@@ -83,7 +83,7 @@ function errMsg(e) {
     [/Invalid login/, 'الإيميل ولا الباسوورد غالط'], [/Email not confirmed/, 'لازم تثبّت الإيميل متاعك (شوف الماي)'],
     [/unknown driver/, 'الليفرور موش مسجّل'], [/username taken/, 'اسم المستخدم هذا مستعمل'],
     [/gemini key missing/, 'مفتاح Gemini مازال ما تحطّش في Supabase'], [/gemini key rejected/, 'Gemini رفض المفتاح ولا التصويرة'],
-    [/gemini busy/, 'Gemini مشغول (الحد متاع البلاش): استنى دقيقة وعاود'], [/gemini (failed|unreadable)/, 'ما نجمتش نقرا التصويرة: عاود صوّرها أوضح'],
+    [/gemini busy/, 'Gemini مشغول (الحد متاع البلاش اليومي ولا في الدقيقة)'], [/gemini (failed|unreadable)/, 'ما نجمتش نقرا التصويرة: عاود صوّرها أوضح'],
     [/run not found/, 'التورنيه هاذي ما عادش موجودة'],
     [/password too short/, 'الباسوورد لازم 6 حروف ولا أرقام على الأقل'], [/bad username/, 'اسم المستخدم: حروف لاتينية وأرقام برك (مثلا aymen)'],
   ];
@@ -503,23 +503,42 @@ async function ownerNew(body) {
   const csv = body.querySelector('#csv'); const prev = body.querySelector('#prev');
   csv.oninput = () => { const r = parseCsv(csv.value); prev.textContent = r.length ? `${r.length} كوليات · ${dt(r.reduce((s, x) => s + x.amount, 0))}` : ''; };
   const cam = body.querySelector('#cam'); const scan = body.querySelector('#scan');
-  cam.onchange = async () => {
-    const files = [...cam.files]; cam.value = '';
+  // Photos are read one by one. The free Gemini quota says "busy" when photos come too fast:
+  // then we wait and try again, instead of skipping the photo. Any photo that still fails
+  // gets a retry button at the end, so no bordereau is silently lost.
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const readAll = async (files) => {
+    const failed = [];
+    body.querySelector('#retry')?.remove();
     for (let i = 0; i < files.length; i++) {
       const st = document.createElement('div');
-      st.className = 'card muted'; st.textContent = `نقرا البوردورو ${i + 1} / ${files.length}…`; scan.appendChild(st);
-      const res = await run(() => readSlip(files[i]));
+      st.className = 'card muted'; scan.appendChild(st);
+      let res = null; let err = null;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        st.textContent = `نقرا البوردورو ${i + 1} / ${files.length}…`;
+        try { res = await readSlip(files[i]); err = null; break; } catch (e) {
+          err = e;
+          if (!/busy/.test(e.message || '') || attempt === 4) break;
+          for (let s = 30; s > 0; s--) { st.textContent = `Gemini مشغول: نستنّى ${s} ثانية ونعاود البوردورو ${i + 1} (محاولة ${attempt + 1} / 4)`; await sleep(1000); }
+        }
+      }
       st.remove();
-      if (!res) continue;
-      if (!res.rows.length) { toast(`التصويرة ${i + 1}: ما لقيتش فيها بوردورو`); continue; }
+      if (err) { failed.push(files[i]); toast(`التصويرة ${i + 1}: ${errMsg(err)}`); continue; }
+      if (!res.rows.length) { failed.push(files[i]); toast(`التصويرة ${i + 1}: ما لقيتش فيها بوردورو`); continue; }
       for (const r of res.rows) {
         if (r.bl && parseCsv(csv.value).some((x) => x.bl === r.bl)) { toast(`BL ${r.bl} مصوّر من قبل`); continue; }
         csv.value = (csv.value.trim() ? csv.value.trim() + '\n' : '') + slipToCsv(r);
         scan.insertAdjacentHTML('beforeend', slipCard(r));
       }
       csv.oninput();
+      if (i < files.length - 1) await sleep(2000); // keep under the free per-minute limit
     }
+    if (failed.length) {
+      scan.insertAdjacentHTML('beforeend', `<div class="card" id="retry" style="border:2px solid var(--ko)"><b style="color:var(--ko)">${failed.length} تصاور ما تقراوش</b><span class="muted" style="font-size:13px">استنّى دقيقة وعاودهم، ولا صوّرهم من جديد أوضح.</span><button class="btn sec" id="retry-go">عاود ${failed.length} تصاور</button></div>`);
+      body.querySelector('#retry-go').onclick = () => readAll(failed);
+    } else if (files.length > 1) toast(`تقراو ${files.length} تصاور الكل`);
   };
+  cam.onchange = async () => { const files = [...cam.files]; cam.value = ''; await readAll(files); };
   body.querySelector('#go').onclick = async () => {
     const driver = body.querySelector('#drv').value; const day = body.querySelector('#day').value;
     const oldIds = new Set([...body.querySelectorAll('[data-old]:checked')].map((c) => Number(c.dataset.old)));
