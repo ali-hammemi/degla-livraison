@@ -168,12 +168,28 @@ function nextStep(i) {
   if (i.reason === 'autre_jour') return '<b style="color:var(--ok)">ترجع للجاهزين وتخرج من جديد</b>';
   return 'تتحطّ في «لازم نتلفن»';
 }
+// How many 5 kg cartons a parcel is. The standard price decides first (59 = 1, 109 = 2, 168 = 3,
+// 218 = 4, 268 = 5) because the product text can carry notes; for any other price, the kg in the
+// product name ("دقلة الفوار 10 كغ" = 2); else an estimate from the price.
+const PRICE_BOXES = { 59: 1, 109: 2, 168: 3, 218: 4, 268: 5 };
+function boxes(p) {
+  const a = Math.round(Number(p.amount) || 0);
+  if (PRICE_BOXES[a]) return PRICE_BOXES[a];
+  const t = String(p.product || '');
+  const kg = t.match(/(\d{1,3})\s*(?:كغ|كلغ|كيلو|kg|k\b)/i) || t.match(/(\d{1,3})\s*(?:degla|dagla|دقل)/i);
+  if (kg && Number(kg[1]) >= 5) return Math.ceil(Number(kg[1]) / 5);
+  return Math.max(1, Math.round(a / 54.5));
+}
+const sumBoxes = (list) => list.reduce((s, p) => s + boxes(p), 0);
+const boxTxt = (n) => `${n} كرذونة`;
 function totals(items, fee = FEE_PER_DELIVERY) {
   const done = items.filter((i) => i.outcome === 'livre');
   const ko = items.filter((i) => i.outcome === 'non_livre');
   const open = items.filter((i) => !i.outcome);
   const cash = done.reduce((s, i) => s + Number(i.parcel.amount), 0);
-  return { n: items.length, done, ko, open, cash, fee: done.length * fee, net: cash - done.length * fee };
+  const bx = (l) => sumBoxes(l.map((i) => i.parcel));
+  return { n: items.length, done, ko, open, cash, fee: done.length * fee, net: cash - done.length * fee,
+    boxes: bx(items), boxesDone: bx(done), boxesKo: bx(ko), boxesOpen: bx(open) };
 }
 
 // ---------- driver ----------
@@ -192,7 +208,7 @@ async function renderDriver() {
   $app.innerHTML = `<div class="wrap">
     ${headHtml(`تورنيه ${fmtDate(r.run_date)}`, `
       <div class="prog">
-        <div class="row" style="display:flex;justify-content:space-between;font-size:14px"><span>${t.n} كوليات خرجو معاك</span><b>${closed} / ${t.n} مسكّرين</b></div>
+        <div class="row" style="display:flex;justify-content:space-between;font-size:14px"><span>${t.n} كوليات · <b>${boxTxt(t.boxes)}</b> خرجو معاك</span><b>${closed} / ${t.n} مسكّرين</b></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="chips"><span class="chip c-ok">${t.done.length} تليفراو</span><span class="chip c-ko">${t.ko.length} ما تليفراوش</span><span class="chip c-cream">${t.open.length} بلا حالة</span></div>
       </div>`)}
@@ -203,7 +219,7 @@ async function renderDriver() {
         <button class="item ${it.outcome ? '' : 'todo'}" data-it="${it.id}" ${locked ? 'disabled' : ''}>
           <span class="num">${it.position}</span>
           <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span>
-            <span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${esc(it.parcel.product)}${it.reason ? ' · ' + esc(REASON[it.reason]) : ''}</span></span>
+            <span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${boxTxt(boxes(it.parcel))}${it.reason ? ' · ' + esc(REASON[it.reason]) : ''}</span></span>
           <span class="side"><span class="amt">${m(it.parcel.amount)}</span>${chipFor(it)}</span>
         </button>`).join('')}
     </div>
@@ -304,6 +320,8 @@ async function ownerRun(body, runId) {
         <div class="stat c-ok"><b>${t.done.length}</b><span style="font-size:12px">تليفراو</span></div>
         <div class="stat c-ko"><b>${t.ko.length}</b><span style="font-size:12px">رجعو</span></div></div>
       ${t.open.length ? `<span class="warn">${t.open.length} كوليات مازالو بلا حالة</span>` : `<span style="color:var(--ok);font-weight:600;font-size:13px">${t.n} = ${t.done.length} + ${t.ko.length} · حتى كوليه ما ضاعت</span>`}
+      <div class="r" style="display:flex;justify-content:space-between;font-size:14px;border-top:1px solid var(--line);padding-top:8px"><span>الكراذن</span><b>${boxTxt(t.boxes)} خرجو</b></div>
+      <span class="muted" style="font-size:13px">${boxTxt(t.boxesDone)} تليفراو · ${boxTxt(t.boxesKo)} لازم يرجعو في يدك${t.boxesOpen ? ` · ${boxTxt(t.boxesOpen)} بلا حالة` : ''}</span>
     </div>
     <div class="sum"><div class="r"><span>لمّ من ${t.done.length} كليان</span><span>${m(t.cash)}</span></div>
       <div class="r"><span>الليفريزون (${t.done.length} × ${Number(r.fee_per_delivery)})</span><span>− ${m(t.fee)}</span></div>
@@ -314,7 +332,7 @@ async function ownerRun(body, runId) {
         <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(i.parcel.zone)} · ${esc(REASON[i.reason] || '')}</span>${r.state !== 'cloturee' ? `<span style="font-size:12px;color:var(--muted)">بعد المحاسبة: ${nextStep(i)}</span>` : ''}</span><span class="muted">${m(i.parcel.amount)}</span></label>`).join('')}</div>` : ''}
     <span class="label">كل الكوليات</span>
     ${items.map((it) => `<button class="item" data-it="${it.id}" ${r.state === 'en_cours' ? '' : 'disabled'}><span class="num">${it.position}</span>
-      <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span><span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${esc(it.parcel.phone)}${it.reason ? ' · ' + esc(REASON[it.reason] || it.reason) : ''}${it.reason_note ? ' · ' + esc(it.reason_note) : ''}</span></span>
+      <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span><span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${boxTxt(boxes(it.parcel))} · ${esc(it.parcel.phone)}${it.reason ? ' · ' + esc(REASON[it.reason] || it.reason) : ''}${it.reason_note ? ' · ' + esc(it.reason_note) : ''}</span></span>
       <span class="side"><span class="amt">${m(it.parcel.amount)}</span>${chipFor(it)}</span></button>`).join('')}
     ${r.state === 'a_verifier' ? `<div class="card"><div class="field"><label for="cash">قداش عطاك أيمن بالحق؟</label>
       <input class="input" id="cash" type="number" step="0.001" inputmode="decimal" value="${t.net.toFixed(3)}" dir="ltr"></div>
@@ -489,7 +507,7 @@ async function ownerNew(body) {
       <div class="field"><label for="day">النهار</label><input class="input" id="day" type="date" value="${today()}" dir="ltr"></div></div>
     <span class="label">${ready.length} كوليات قدم جاهزين (ثبّتت معاهم)</span>
     ${ready.map((p) => `<label class="card check" style="flex-direction:row"><input type="checkbox" data-old="${p.id}" checked>
-      <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span><span class="sub">${esc(p.zone || p.address)}</span>
+      <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span><span class="sub">${esc(p.zone || p.address)} · ${boxTxt(boxes(p))}</span>
         ${tries(p) ? `<span style="font-size:12px;color:var(--ko)">المحاولة ${tries(p) + 1} · رجعت: ${failNote(p)}</span>` : ''}</span></label>`).join('')}
     <span class="label">كوليات جدد</span>
     <label class="btn sec" for="cam" style="display:flex;align-items:center;justify-content:center;gap:8px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>صوّر البوردورويات</label>
@@ -499,9 +517,19 @@ async function ownerNew(body) {
     <div class="card"><textarea class="input" id="csv" placeholder="bl,name,phone,address,zone,product,amount,shop"></textarea>
       <span class="muted" style="font-size:12px">الترتيب: bl, الاسم, التليفون, العنوان, المنطقة, البرودوي, السوم, الحانوت. السطور تتحط في الترتيب اللي تلصقها بيه.</span>
       <span id="prev" class="muted" style="font-size:13px"></span></div>
-    <div class="foot"><div class="in"><button class="btn" id="go" ${drivers.length ? '' : 'disabled'}>خرّج التورنيه</button></div></div>`;
+    <div class="foot"><div class="in"><span id="load" class="center" style="font-size:14px"></span><button class="btn" id="go" ${drivers.length ? '' : 'disabled'}>خرّج التورنيه</button></div></div>`;
   const csv = body.querySelector('#csv'); const prev = body.querySelector('#prev');
-  csv.oninput = () => { const r = parseCsv(csv.value); prev.textContent = r.length ? `${r.length} كوليات · ${dt(r.reduce((s, x) => s + x.amount, 0))}` : ''; };
+  // What Aymen takes with him: parcels, 5 kg cartons and cash to collect, updated live.
+  const load = body.querySelector('#load');
+  const drawLoad = () => {
+    const rows = parseCsv(csv.value);
+    const olds = ready.filter((p) => body.querySelector(`[data-old="${p.id}"]`)?.checked);
+    const all = [...olds, ...rows];
+    load.innerHTML = all.length ? `${all.length} كوليات · <b>${boxTxt(sumBoxes(all))}</b> تعطيهم لأيمن · ${dt(all.reduce((s, x) => s + Number(x.amount), 0))}` : '';
+  };
+  csv.oninput = () => { const r = parseCsv(csv.value); prev.textContent = r.length ? `${r.length} كوليات جدد · ${boxTxt(sumBoxes(r))} · ${dt(r.reduce((s, x) => s + x.amount, 0))}` : ''; drawLoad(); };
+  body.querySelectorAll('[data-old]').forEach((c) => c.onchange = drawLoad);
+  drawLoad();
   const cam = body.querySelector('#cam'); const scan = body.querySelector('#scan');
   // Photos are read one by one. The free Gemini quota says "busy" when photos come too fast:
   // then we wait and try again, instead of skipping the photo. Any photo that still fails
