@@ -84,7 +84,7 @@ function errMsg(e) {
     [/unknown driver/, 'الليفرور موش مسجّل'], [/username taken/, 'اسم المستخدم هذا مستعمل'],
     [/gemini key missing/, 'مفتاح Gemini مازال ما تحطّش في Supabase'], [/gemini key rejected/, 'Gemini رفض المفتاح ولا التصويرة'],
     [/gemini busy/, 'Gemini مشغول (الحد متاع البلاش اليومي ولا في الدقيقة)'], [/gemini (failed|unreadable)/, 'ما نجمتش نقرا التصويرة: عاود صوّرها أوضح'],
-    [/run not found/, 'التورنيه هاذي ما عادش موجودة'],
+    [/run not found/, 'التورنيه هاذي ما عادش موجودة'], [/not a final return/, 'الكوليه هاذي موش ريتور نهائي'],
     [/password too short/, 'الباسوورد لازم 6 حروف ولا أرقام على الأقل'], [/bad username/, 'اسم المستخدم: حروف لاتينية وأرقام برك (مثلا aymen)'],
   ];
   for (const [re, ar] of map) if (re.test(m)) return ar;
@@ -164,8 +164,8 @@ async function loadRunItems(runId) {
 // Same rule as dlv_settle on the server: where a returned parcel goes once the run is settled.
 function nextStep(i) {
   const fails = (i.parcel.tries || []).filter((t) => t.outcome === 'non_livre').length;
+  if (i.reason === 'autre_jour') return fails < 2 ? '<b style="color:var(--ok)">ترجع للجاهزين وتخرج من جديد</b>' : 'طلب نهار آخر مرة ثانية: تتحطّ في «لازم نتلفن»';
   if (fails >= 2) return '<b style="color:var(--ko)">ريتور نهائي (ثاني مرة ترجع)</b>';
-  if (i.reason === 'autre_jour') return '<b style="color:var(--ok)">ترجع للجاهزين وتخرج من جديد</b>';
   return 'تتحطّ في «لازم نتلفن»';
 }
 // How many 5 kg cartons a parcel is. The standard price decides first (59 = 1, 109 = 2, 168 = 3,
@@ -389,9 +389,9 @@ async function ownerCalls(body) {
   const sel = '*, items:dlv_run_items(outcome,reason,reason_note,closed_at)';
   const list = await run(async () => must(await sb.from('dlv_parcels').select(sel).eq('status', 'À contacter').order('updated_at'))) || [];
   const ready = await run(async () => must(await sb.from('dlv_parcels').select('id').eq('status', 'Confirmée'))) || [];
-  const back = await run(async () => must(await sb.from('dlv_parcels').select(sel).eq('status', 'Retournée').order('updated_at', { ascending: false }).limit(15))) || [];
+  const back = await run(async () => must(await sb.from('dlv_parcels').select(sel).eq('status', 'Retournée').order('updated_at', { ascending: false }).limit(60))) || [];
   body.innerHTML = `<div class="chips"><span class="chip c-ko">${list.length} لازم نتلفنلهم</span><span class="chip c-ok">${ready.length} جاهزين لتورنيه جاية</span><span class="chip c-cream">${back.length} ريتور نهائي</span></div>
-    <span class="muted" style="font-size:12px">اللي طلب نهار آخر يرجع وحدو للجاهزين. اللي فشلت معاه المرة الثانية يولّي ريتور نهائي وحدو. الباقي تلقاهم هوني.</span>
+    <span class="muted" style="font-size:12px">اللي طلب نهار آخر يرجع وحدو للجاهزين (وكان طلب نهار آخر مرة ثانية يجي هوني). اللي رجعت معاه المرة الثانية لسبب آخر يولّي ريتور نهائي وحدو. الباقي تلقاهم هوني.</span>
     ${list.length ? '' : '<p class="muted center pad">ما فما حتى كليان تستنّى تليفون.</p>'}
     ${list.map((p) => {
       const last = p.call_attempts >= 1;
@@ -410,7 +410,8 @@ async function ownerCalls(body) {
           <button class="btn sm sec" data-call="nrp" data-p="${p.id}">ما ردّش</button>
           <button class="btn sm ko" data-call="retour" data-p="${p.id}">ريتور نهائي</button></div></div>`;
     }).join('')}
-    ${back.length ? `<span class="label">آخر الريتورات النهائية</span><div class="card">${back.map((p) => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:14px"><span><b>${nm(p.customer_name)}</b> · ${esc(p.zone || '')}<br><span class="muted" style="font-size:12px">${failNote(p)}</span></span><span class="muted">${m(p.amount)}</span></div>`).join('<hr style="border:0;border-top:1px solid var(--line);margin:6px 0">')}</div>` : ''}`;
+    ${back.length ? `<span class="label">الريتورات النهائية: كان كليان حب يستلم، رجّعو</span><div class="card">${back.map((p) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px"><span class="grow"><b>${nm(p.customer_name)}</b> · ${esc(p.zone || '')} · ${m(p.amount)}<br><span class="muted" style="font-size:12px">${failNote(p)} · خرجت ${tries(p)} مرة</span></span>
+      <span style="display:flex;flex-direction:column;gap:4px;flex:none"><a class="btn sm sec" style="padding:6px 10px;text-decoration:none" href="tel:${esc(p.phone)}">${icon.tel}</a><button class="btn sm ok" style="padding:6px 10px" data-reopen="${p.id}">رجّعها</button></span></div>`).join('<hr style="border:0;border-top:1px solid var(--line);margin:6px 0">')}</div>` : ''}`;
   body.querySelectorAll('[data-call]').forEach((b) => b.onclick = async () => {
     const res = b.dataset.call;
     if (res === 'retour' && !confirm('ريتور نهائي؟ الكوليه ما عادش تخرج.')) return;
@@ -418,10 +419,11 @@ async function ownerCalls(body) {
     if (await run(async () => must(await sb.rpc('dlv_call_result', { p_parcel: Number(b.dataset.p), p_result: res })), msg) !== undefined) ownerCalls(body);
   });
   body.querySelectorAll('[data-again]').forEach((b) => b.onclick = () => againSheet(list.find((p) => p.id == b.dataset.again), () => ownerCalls(body)));
+  body.querySelectorAll('[data-reopen]').forEach((b) => b.onclick = () => againSheet(back.find((p) => p.id == b.dataset.reopen), () => ownerCalls(body), true));
 }
 
 // "Goes out again": the customer may want something else, so the product and price can change here.
-function againSheet(p, after) {
+function againSheet(p, after, reopen = false) {
   const el = document.createElement('div');
   el.className = 'sheet';
   el.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="يخرج غدوة">
@@ -440,7 +442,9 @@ function againSheet(p, after) {
     const amount = Number(String(el.querySelector('#ag-amt').value).replace(',', '.'));
     if (!(amount >= 0)) return toast('السوم موش صحيح');
     const note = el.querySelector('#ag-note').value.trim();
-    const ok = await run(async () => must(await sb.rpc('dlv_call_result', { p_parcel: p.id, p_result: 'dispo', p_note: note || null, p_product: product || null, p_amount: amount })), 'رجعت للجاهزين، تخرج في التورنيه الجاية');
+    const args = { p_parcel: p.id, p_note: note || null, p_product: product || null, p_amount: amount };
+    // A final return reopened by the owner goes through its own server rule (owner only).
+    const ok = await run(async () => must(reopen ? await sb.rpc('dlv_reopen_parcel', args) : await sb.rpc('dlv_call_result', { ...args, p_result: 'dispo' })), 'رجعت للجاهزين، تخرج في التورنيه الجاية');
     if (ok !== undefined) { el.remove(); after(); }
   };
   document.body.appendChild(el);
