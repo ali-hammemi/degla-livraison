@@ -22,53 +22,125 @@ const fmtDate = (d) => (d ? d.split('-').reverse().slice(0, 2).join('/') : '');
 // Clock time in Tunis, e.g. 14:32 (when the driver recorded the status).
 const hhmm = (ts) => (ts ? new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Tunis' }) : '');
 
-// ---------- route order: one loop around Grand Tunis, starting from Ben Arous ----------
-// Each entry: [rank, words]. Specific places are checked before the big city names,
-// so "Bou Mhel ... Ben Arous" lands on Bou Mhel, not on Ben Arous centre.
+// ---------- route planning: nearest stop first, from where the driver leaves ----------
+// Each place: [lat, lng, words]. Specific places are checked before the big city names,
+// so "Bou Mhel ... Ben Arous" lands on Bou Mhel, not on Ben Arous centre. Points are approximate
+// neighbourhood centres: good enough to group nearby stops and pick the next closest one.
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const ROUTE = [
-  [12, ['medina jedida', 'medina el jedida', 'nouvelle medina', 'nouvelle madina', 'المدينه الجديده']],
-  [14, ['mourouj', 'المروج']],
-  [16, ['mohamedia', 'المحمديه']],
-  [17, ['fouchana', 'فوشانه']],
-  [20, ['bou mhel', 'boumhel', 'bassatine', 'بومهل', 'البساتين']],
-  [22, ['ezzahra', 'ezahra', 'الزهراء']],
-  [24, ['hammam lif', 'hammam_lif', 'حمام الانف']],
-  [25, ['hammam chott', 'borj cedria', 'حمام الشط', 'برج السدريه']],
-  [28, ['rades', 'رادس']],
-  [32, ['lac 1', 'lac 2', 'berges du lac', 'البحيره']],
-  [34, ['kram', 'الكرم']],
-  [35, ['goulette', 'حلق الوادي']],
-  [36, ['carthage', 'sidi bou said', 'قرطاج', 'سيدي بوسعيد']],
-  [37, ['marsa', 'المرسي']],
-  [38, ['gammarth', 'قمرت']],
-  [40, ['aouina', 'ain zaghouan', 'العوينه', 'عين زغوان']],
-  [42, ['soukra', 'borj louzir', 'chotrana', 'السكره', 'برج الوزير', 'الشطرانه']],
-  [44, ['ghazela', 'gazelle', 'raoued', 'nkhilet', 'nkhilat', 'الغزاله', 'رواد', 'النخيلات']],
-  [47, ['ennasr', 'nasr', 'النصر']],
-  [48, ['manar', 'المنار']],
-  [50, ['menzah', 'المنزه']],
-  [52, ['ettahrir', 'tahrir', 'mutuelleville', 'el khadra', 'belvedere', 'التحرير', 'الخضراء']],
-  [54, ['bardo', 'khaznadar', 'باردو', 'خزندار']],
-  [56, ['manouba', 'mannouba', 'den den', 'oued ellil', 'douar hicher', 'منوبه', 'دندان', 'وادي الليل', 'دوار هيشر']],
-  [58, ['zouhour', 'ezzouhour', 'hrairia', 'sidi hassine', 'الزهور', 'الزهروني', 'الحرايريه', 'سيدي حسين']],
-  [60, ['mellassine', 'malassine', 'sijoumi', 'ibn sina', 'ouardia', 'jebel jelloud', 'الملاسين', 'السيجومي', 'ابن سينا', 'الورديه', 'جبل الجلود']],
-  [62, ['montfleury', 'monfleury', 'sidi el bechir', 'sidi bechir', 'bab jedid', 'kasbah', 'مونفلوري', 'سيدي البشير', 'باب الجديد', 'القصبه']],
-  [64, ['bab saadoun', 'bab souika', 'bab el khadra', 'bab bhar', 'lafayette', 'passage', 'centre ville', 'باب سعدون', 'باب سويقه', 'باب الخضراء', 'باب بحر']],
-  [70, ['megrine', 'مقرين']],
+const PLACES = [
+  [36.728, 10.235, ['medina jedida', 'medina el jedida', 'nouvelle medina', 'nouvelle madina', 'المدينه الجديده']],
+  [36.733, 10.200, ['mourouj', 'المروج']],
+  [36.677, 10.157, ['mohamedia', 'المحمديه']],
+  [36.698, 10.167, ['fouchana', 'فوشانه']],
+  [36.700, 10.230, ['naassen', 'نعسان']],
+  [36.687, 10.288, ['mornag', 'مرناق']],
+  [36.735, 10.290, ['bou mhel', 'boumhel', 'bassatine', 'بومهل', 'البساتين']],
+  [36.744, 10.305, ['ezzahra', 'ezahra', 'الزهراء']],
+  [36.730, 10.338, ['hammam lif', 'حمام الانف']],
+  [36.716, 10.400, ['hammam chott', 'borj cedria', 'حمام الشط', 'برج السدريه']],
+  [36.768, 10.275, ['rades', 'رادس']],
+  [36.770, 10.235, ['megrine', 'مقرين']],
+  [36.832, 10.233, ['lac 1', 'berges du lac', 'البحيره']],
+  [36.845, 10.270, ['lac 2']],
+  [36.835, 10.315, ['kram', 'الكرم']],
+  [36.818, 10.305, ['goulette', 'حلق الوادي']],
+  [36.853, 10.323, ['carthage', 'قرطاج']],
+  [36.869, 10.341, ['sidi bou said', 'سيدي بوسعيد']],
+  [36.878, 10.325, ['marsa', 'المرسي']],
+  [36.913, 10.287, ['gammarth', 'قمرت']],
+  [36.850, 10.250, ['aouina', 'العوينه']],
+  [36.857, 10.276, ['ain zaghouan', 'عين زغوان']],
+  [36.875, 10.255, ['soukra', 'السكره']],
+  [36.866, 10.215, ['borj louzir', 'برج الوزير']],
+  [36.885, 10.230, ['chotrana', 'الشطرانه']],
+  [36.897, 10.188, ['ghazela', 'gazelle', 'الغزاله']],
+  [36.925, 10.170, ['raoued', 'رواد']],
+  [36.880, 10.185, ['nkhilet', 'nkhilat', 'النخيلات']],
+  [36.858, 10.165, ['ennasr', 'nasr', 'النصر']],
+  [36.842, 10.160, ['manar', 'المنار']],
+  [36.846, 10.175, ['menzah', 'المنزه']],
+  [36.840, 10.100, ['ettadhamen', 'tadhamen', 'التضامن']],
+  [36.853, 10.115, ['mnihla', 'المنيهله']],
+  [36.822, 10.137, ['ettahrir', 'tahrir', 'التحرير']],
+  [36.825, 10.170, ['mutuelleville', 'belvedere']],
+  [36.833, 10.190, ['el khadra', 'الخضراء']],
+  [36.809, 10.135, ['bardo', 'باردو']],
+  [36.802, 10.122, ['khaznadar', 'ksar said', 'خزندار', 'قصر السعيد']],
+  [36.805, 10.113, ['den den', 'دندان']],
+  [36.833, 10.046, ['oued ellil', 'وادي الليل']],
+  [36.830, 10.090, ['douar hicher', 'دوار هيشر']],
+  [36.795, 10.120, ['zouhour', 'ezzouhour', 'الزهور', 'الزهروني']],
+  [36.785, 10.108, ['hrairia', 'الحرايريه']],
+  [36.770, 10.110, ['sidi hassine', 'سيدي حسين']],
+  [36.795, 10.155, ['mellassine', 'malassine', 'الملاسين']],
+  [36.785, 10.150, ['sijoumi', 'السيجومي']],
+  [36.778, 10.175, ['ibn sina', 'ابن سينا']],
+  [36.775, 10.190, ['ouardia', 'الورديه']],
+  [36.775, 10.205, ['jebel jelloud', 'جبل الجلود']],
+  [36.792, 10.172, ['montfleury', 'monfleury', 'مونفلوري']],
+  [36.789, 10.180, ['sidi el bechir', 'sidi bechir', 'سيدي البشير']],
+  [36.796, 10.170, ['bab jedid', 'kasbah', 'باب الجديد', 'القصبه']],
+  [36.810, 10.163, ['bab saadoun', 'باب سعدون']],
+  [36.806, 10.170, ['bab souika', 'bab el khadra', 'باب سويقه']],
+  [36.799, 10.182, ['bab bhar', 'باب بحر', 'centre ville']],
+  [36.814, 10.183, ['lafayette', 'passage']],
+  [36.817, 10.190, ['montplaisir', 'مونبليزير']],
+  [36.826, 10.160, ['omrane', 'العمران']],
+  [36.833, 10.183, ['cite olympique', 'el menzah 1']],
   // fallbacks: only the governorate is known
-  [10, ['ben arous', 'benarous', 'بن عروس']],
-  [46, ['ariana', 'اريانه']],
-  [57, ['manouba', 'منوبه']],
-  [66, ['tunis', 'تونس']],
-].map(([rank, words]) => [rank, words.map(norm)]);
-function routeRank(p) {
+  [36.753, 10.222, ['ben arous', 'benarous', 'بن عروس']],
+  [36.862, 10.195, ['ariana', 'اريانه']],
+  [36.808, 10.098, ['manouba', 'mannouba', 'منوبه']],
+  [36.800, 10.180, ['tunis', 'تونس']],
+].map(([lat, lng, words]) => [lat, lng, words.map(norm)]);
+function locate(p) {
   const t = ` ${norm(`${p.address || ''} ${p.zone || ''}`)} `;
-  for (const [rank, words] of ROUTE) if (words.some((w) => t.includes(` ${w} `) || t.includes(` ${w}`))) return rank;
-  return 99; // unknown place: goes last, the owner sees it at the bottom
+  for (const [lat, lng, words] of PLACES) if (words.some((w) => t.includes(` ${w}`))) return [lat, lng];
+  return null;
 }
-const byRoute = (list) => list.map((p, i) => ({ p, i, r: routeRank(p) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.p);
+// Where the driver leaves from. Ben Arous is the depot; the owner can pick another start.
+const STARTS = { 'بن عروس': [36.753, 10.222], 'منوبة': [36.808, 10.098], 'تونس (باب بحر)': [36.799, 10.182], 'أريانة': [36.862, 10.195], 'المروج': [36.733, 10.200], 'رادس': [36.768, 10.275], 'المرسى': [36.878, 10.325] };
+const startPick = () => { try { const v = localStorage.getItem('dlv_from'); return STARTS[v] ? v : 'بن عروس'; } catch (_) { return 'بن عروس'; } };
+const startSave = (v) => { try { localStorage.setItem('dlv_from', v); } catch (_) { return null; } };  // private mode: keep the default
+const startSelect = (id) => `<select class="input" id="${id}">${Object.keys(STARTS).map((k) => `<option ${k === startPick() ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>`;
+const km = (a, b) => { const x = (b[1] - a[1]) * Math.cos(((a[0] + b[0]) / 2) * Math.PI / 180); const y = b[0] - a[0]; return Math.sqrt(x * x + y * y) * 111; };
+// Nearest stop first, then a 2-opt pass that removes crossings. Unknown places go last.
+function planRoute(list, startName) {
+  const from = STARTS[startName] || STARTS['بن عروس'];
+  const known = []; const unknown = [];
+  list.forEach((p) => { const c = locate(p); if (c) known.push({ p, c }); else unknown.push(p); });
+  const path = []; let cur = from; const left = [...known];
+  while (left.length) {
+    let bi = 0; let bd = Infinity;
+    left.forEach((s, i) => { const d = km(cur, s.c); if (d < bd) { bd = d; bi = i; } });
+    const [s] = left.splice(bi, 1); path.push(s); cur = s.c;
+  }
+  const pt = (i) => (i < 0 ? from : path[i].c);
+  for (let improved = true, guard = 0; improved && guard < 50; guard++) {
+    improved = false;
+    for (let i = 0; i < path.length - 1; i++) {
+      for (let j = i + 1; j < path.length; j++) {
+        const before = km(pt(i - 1), pt(i)) + (j + 1 < path.length ? km(pt(j), pt(j + 1)) : 0);
+        const after = km(pt(i - 1), pt(j)) + (j + 1 < path.length ? km(pt(i), pt(j + 1)) : 0);
+        if (after + 1e-9 < before) { path.splice(i, j - i + 1, ...path.slice(i, j + 1).reverse()); improved = true; }
+      }
+    }
+  }
+  // Then try moving each single stop to the place where it costs the least (fixes small detours).
+  const cost = (arr) => arr.reduce((d, s, i) => d + km(i ? arr[i - 1].c : from, s.c), 0);
+  for (let moved = true, guard = 0; moved && guard < 20; guard++) {
+    moved = false;
+    for (let i = 0; i < path.length; i++) {
+      const base = cost(path); const [s] = path.splice(i, 1);
+      let best = i; let bestCost = Infinity;
+      for (let j = 0; j <= path.length; j++) { path.splice(j, 0, s); const c = cost(path); if (c < bestCost - 1e-9) { bestCost = c; best = j; } path.splice(j, 1); }
+      path.splice(best, 0, s);
+      if (bestCost + 1e-9 < base) moved = true;
+    }
+  }
+  return [...path.map((s) => s.p), ...unknown];
+}
 function toast(msg) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.classList.add('show');
@@ -339,8 +411,16 @@ async function ownerRun(body, runId) {
       ${missing ? `<span class="warn">${missing} كوليه رجعت وما وصلتش في يدك: ما تنجمش تأكّد</span>` : ''}
       <button class="btn" id="settle" ${missing ? 'disabled' : ''}>نأكّد المحاسبة ونسكّر التورنيه</button></div>` : ''}
     ${r.state === 'en_cours' ? `<span class="muted center" style="font-size:13px">أيمن مازال ما سكّرش النهار. تنجم تسكّر كوليه في بلاصتو كان قالهالك بالتليفون.</span>` : ''}
+    ${r.state === 'en_cours' ? `<div class="card"><b>عاود رتّب الطريق</b><span class="muted" style="font-size:12px">الكوليات اللي تسكّرت يبقاو في الأول، والباقي يترتّب الأقرب فالأقرب.</span>
+      <div class="field"><label for="refrom">يخرج منين؟</label>${startSelect('refrom')}</div><button class="btn sec" id="replan">رتّب</button></div>` : ''}
     ${r.state !== 'cloturee' ? `<button class="btn sec" id="delrun" style="color:var(--ko);border-color:var(--ko)">فسخ التورنيه</button>` : ''}`;
   body.querySelector('#back').onclick = () => { S.runId = null; renderOwner(); };
+  const rp = body.querySelector('#replan');
+  if (rp) rp.onclick = async () => {
+    const from = body.querySelector('#refrom').value; startSave(from);
+    const order = [...items.filter((i) => i.outcome).map((i) => i.parcel), ...planRoute(items.filter((i) => !i.outcome).map((i) => i.parcel), from)].map((p) => p.id);
+    if (await run(async () => must(await sb.rpc('dlv_reorder_run', { p_run: r.id, p_order: order })), 'تعاود ترتيب الطريق') !== undefined) ownerRun(body, r.id);
+  };
   const del = body.querySelector('#delrun');
   if (del) del.onclick = () => deleteRunSheet(r, t.n);
   body.querySelectorAll('[data-ret]').forEach((c) => c.onchange = async () => {
@@ -508,7 +588,9 @@ async function ownerNew(body) {
     <div class="card"><div class="field"><label for="drv">الليفرور</label>
       <select class="input" id="drv">${drivers.map((d) => `<option value="${esc(d.email)}">${esc(d.name)} · ${esc(uname(d.email))}</option>`).join('')}</select></div>
       ${drivers.length ? '' : '<span class="warn">زيد ليفرور الأول من «الليفرورات»</span>'}
-      <div class="field"><label for="day">النهار</label><input class="input" id="day" type="date" value="${today()}" dir="ltr"></div></div>
+      <div class="field"><label for="day">النهار</label><input class="input" id="day" type="date" value="${today()}" dir="ltr"></div>
+      <div class="field"><label for="from">يخرج منين؟</label>${startSelect('from')}</div>
+      <span class="muted" style="font-size:12px">الكوليات تترتّب وحدها: الأقرب فالأقرب من البلاصة اللي يخرج منها. كان عندو ديجا تورنيه مفتوحة في نفس النهار، الكوليات يتزادو فيها.</span></div>
     <span class="label">${ready.length} كوليات قدم جاهزين (ثبّتت معاهم)</span>
     ${ready.map((p) => `<label class="card check" style="flex-direction:row"><input type="checkbox" data-old="${p.id}" checked>
       <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span><span class="sub">${esc(p.zone || p.address)} · ${boxTxt(boxes(p))}</span>
@@ -517,7 +599,7 @@ async function ownerNew(body) {
     <label class="btn sec" for="cam" style="display:flex;align-items:center;justify-content:center;gap:8px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>صوّر البوردورويات</label>
     <input id="cam" type="file" accept="image/*" multiple hidden>
     <div id="scan" style="display:flex;flex-direction:column;gap:8px"></div>
-    <span class="muted" style="font-size:12px">كل بوردورو يتقرا ويتزاد سطر في الخانة اللوطة. ثبّت الأسامي والنمر والسوم قبل ما تخرّج. التورنيه تترتّب وحدها حسب الطريق من بن عروس.</span>
+    <span class="muted" style="font-size:12px">كل بوردورو يتقرا ويتزاد سطر في الخانة اللوطة. ثبّت الأسامي والنمر والسوم قبل ما تخرّج.</span>
     <div class="card"><textarea class="input" id="csv" placeholder="bl,name,phone,address,zone,product,amount,shop"></textarea>
       <span class="muted" style="font-size:12px">الترتيب: bl, الاسم, التليفون, العنوان, المنطقة, البرودوي, السوم, الحانوت. السطور تتحط في الترتيب اللي تلصقها بيه.</span>
       <span id="prev" class="muted" style="font-size:13px"></span></div>
@@ -573,9 +655,21 @@ async function ownerNew(body) {
   cam.onchange = async () => { const files = [...cam.files]; cam.value = ''; await readAll(files); };
   body.querySelector('#go').onclick = async () => {
     const driver = body.querySelector('#drv').value; const day = body.querySelector('#day').value;
+    const from = body.querySelector('#from').value; startSave(from);
     const oldIds = new Set([...body.querySelectorAll('[data-old]:checked')].map((c) => Number(c.dataset.old)));
     const rows = parseCsv(csv.value);
     if (!oldIds.size && !rows.length) return toast('ما فما حتى كوليه');
+    // Same driver, same day, run still open: add to it instead of opening a second run.
+    const open = await run(async () => must(await sb.from('dlv_runs').select('id').eq('driver_email', driver).eq('run_date', day).eq('state', 'en_cours').order('id', { ascending: false }).limit(1)));
+    if (open === undefined) return;
+    const target = open[0]?.id || null;
+    let current = [];
+    if (target) {
+      current = await run(() => loadRunItems(target));
+      if (current === undefined) return;
+      const nAdd = oldIds.size + rows.length;
+      if (!confirm(`${uname(driver)} عندو ديجا تورنيه نهار ${fmtDate(day)} فيها ${current.length} كوليات. نزيدو فيها الـ ${nAdd} الجدد ونعاودو نرتّبوها الكل من ${from}؟`)) return;
+    }
     const res = await run(async () => {
       let fresh = [];
       if (rows.length) {
@@ -586,10 +680,15 @@ async function ownerNew(body) {
         }
         fresh = must(await sb.from('dlv_parcels').insert(rows).select('id,address,zone'));
       }
-      // Order the whole run by route, starting from Ben Arous.
-      const all = byRoute([...ready.filter((p) => oldIds.has(p.id)), ...fresh]);
-      return must(await sb.rpc('dlv_create_run', { p_driver: driver, p_date: day, p_parcel_ids: all.map((p) => p.id) }));
-    }, 'التورنيه خرجت');
+      const added = [...ready.filter((p) => oldIds.has(p.id)), ...fresh];
+      if (!target) return must(await sb.rpc('dlv_create_run', { p_driver: driver, p_date: day, p_parcel_ids: planRoute(added, from).map((p) => p.id) }));
+      // Stops already done stay first; everything still to deliver is planned again together.
+      const done = current.filter((i) => i.outcome).map((i) => i.parcel);
+      const todo = [...current.filter((i) => !i.outcome).map((i) => i.parcel), ...added];
+      const order = [...done, ...planRoute(todo, from)].map((p) => p.id);
+      must(await sb.rpc('dlv_append_run', { p_run: target, p_parcel_ids: added.map((p) => p.id), p_order: order }));
+      return target;
+    }, target ? 'تزادو في التورنيه وتعاود ترتيبها' : 'التورنيه خرجت');
     if (res !== undefined) { S.tab = 'runs'; S.runId = res; renderOwner(); }
   };
 }
