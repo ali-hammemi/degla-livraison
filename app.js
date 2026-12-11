@@ -156,6 +156,8 @@ function errMsg(e) {
     [/unknown driver/, 'الليفرور موش مسجّل'], [/username taken/, 'اسم المستخدم هذا مستعمل'],
     [/gemini key missing/, 'مفتاح Gemini مازال ما تحطّش في Supabase'], [/gemini key rejected/, 'Gemini رفض المفتاح ولا التصويرة'],
     [/gemini busy/, 'Gemini مشغول (الحد متاع البلاش اليومي ولا في الدقيقة)'], [/gemini (failed|unreadable)/, 'ما نجمتش نقرا التصويرة: عاود صوّرها أوضح'],
+    [/parcel already delivered/, 'الكوليه هاذي تليفرات: ما تنجمش تنحّيها ولا تبدّلها'], [/bad phone/, 'رقم التليفون موش صحيح'],
+    [/bad amount/, 'السوم موش صحيح'], [/item not found|parcel not found/, 'الكوليه هاذي ما عادش موجودة'],
     [/run not found/, 'التورنيه هاذي ما عادش موجودة'], [/not a final return/, 'الكوليه هاذي موش ريتور نهائي'],
     [/password too short/, 'الباسوورد لازم 6 حروف ولا أرقام على الأقل'], [/bad username/, 'اسم المستخدم: حروف لاتينية وأرقام برك (مثلا aymen)'],
   ];
@@ -403,9 +405,16 @@ async function ownerRun(body, runId) {
       ${t.ko.map((i) => `<label class="check"><input type="checkbox" data-ret="${i.id}" ${i.returned_received ? 'checked' : ''} ${r.state === 'a_verifier' ? '' : 'disabled'}>
         <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(i.parcel.zone)} · ${esc(REASON[i.reason] || '')}</span>${r.state !== 'cloturee' ? `<span style="font-size:12px;color:var(--muted)">بعد المحاسبة: ${nextStep(i)}</span>` : ''}</span><span class="muted">${m(i.parcel.amount)}</span></label>`).join('')}</div>` : ''}
     <span class="label">كل الكوليات</span>
-    ${items.map((it) => `<button class="item" data-it="${it.id}" ${r.state === 'en_cours' ? '' : 'disabled'}><span class="num">${it.position}</span>
+    ${r.state === 'en_cours' ? '<span class="muted" style="font-size:12px">اسحب كوليه لليمين ولا لليسار باش تبدّلها ولا تنحّيها من التورنيه.</span>' : ''}
+    ${items.map((it) => {
+      const line = `<button class="item" data-it="${it.id}" ${r.state === 'en_cours' ? '' : 'disabled'}><span class="num">${it.position}</span>
       <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span><span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${boxTxt(boxes(it.parcel))} · ${esc(it.parcel.phone)}${it.reason ? ' · ' + esc(REASON[it.reason] || it.reason) : ''}${it.reason_note ? ' · ' + esc(it.reason_note) : ''}</span></span>
-      <span class="side"><span class="amt">${m(it.parcel.amount)}</span>${chipFor(it)}</span></button>`).join('')}
+      <span class="side"><span class="amt">${m(it.parcel.amount)}</span>${chipFor(it)}</span></button>`;
+      // Swipe actions: only while the run is out, and never on a delivered parcel (its cash is counted).
+      if (r.state !== 'en_cours' || it.outcome === 'livre') return line;
+      const acts = `<button class="sw-edit" data-edit="${it.id}">بدّل</button><button class="sw-rm" data-rm="${it.id}">نحّي</button>`;
+      return `<div class="swipe"><div class="sw-acts sw-l">${acts}</div><div class="sw-acts sw-r">${acts}</div>${line}</div>`;
+    }).join('')}
     ${r.state === 'a_verifier' ? `<div class="card"><div class="field"><label for="cash">قداش عطاك أيمن بالحق؟</label>
       <input class="input" id="cash" type="number" step="0.001" inputmode="decimal" value="${t.net.toFixed(3)}" dir="ltr"></div>
       ${missing ? `<span class="warn">${missing} كوليه رجعت وما وصلتش في يدك: ما تنجمش تأكّد</span>` : ''}
@@ -427,7 +436,16 @@ async function ownerRun(body, runId) {
     await run(async () => must(await sb.rpc('dlv_mark_returned', { p_item: Number(c.dataset.ret), p_received: c.checked })));
     ownerRun(body, runId);
   });
-  body.querySelectorAll('[data-it]').forEach((b) => b.onclick = () => openClose(items.find((i) => i.id == b.dataset.it), () => ownerRun(body, runId)));
+  body.querySelectorAll('[data-it]').forEach((b) => b.onclick = () => {
+    const sw = b.closest('.swipe');
+    if (sw && sw.dataset.moved === '1') { sw.dataset.moved = '0'; return; }  // the click that ends a drag
+    if (sw && sw.classList.contains('open')) { swipeClose(sw); return; }
+    openClose(items.find((i) => i.id == b.dataset.it), () => ownerRun(body, runId));
+  });
+  body.querySelectorAll('.swipe').forEach(swipeable);
+  const reload = () => ownerRun(body, runId);
+  body.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => editSheet(items.find((i) => i.id == b.dataset.edit).parcel, reload));
+  body.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => removeSheet(items.find((i) => i.id == b.dataset.rm), reload));
   const s = body.querySelector('#settle');
   if (s) s.onclick = async () => {
     const cash = Number(body.querySelector('#cash').value);
@@ -435,6 +453,103 @@ async function ownerRun(body, runId) {
     if (Math.abs(diff) > 0.0005 && !confirm(`المبلغ ${dt(cash)} موش كيف ${dt(t.net)} (فرق ${dt(diff)}). نكمّل؟`)) return;
     if (await run(async () => must(await sb.rpc('dlv_settle', { p_run: runId, p_cash: cash })), 'تسكّرت التورنيه') !== undefined) ownerRun(body, runId);
   };
+}
+
+// ---------- swipe a parcel line to show its actions (like Meta Business Suite) ----------
+// Drag the line sideways: past 60 px it stays open on that side and shows «بدّل» and «نحّي».
+// A tap on an open line closes it. Vertical scrolling is left to the browser (touch-action: pan-y).
+const SWIPE_W = 150;
+function swipeClose(sw) {
+  const line = sw.querySelector('.item');
+  sw.classList.remove('open', 'on-l', 'on-r'); line.style.transform = '';
+}
+function swipeable(sw) {
+  const line = sw.querySelector('.item');
+  let x0 = 0, y0 = 0, dx = 0, base = 0, drag = null;
+  line.addEventListener('pointerdown', (e) => {
+    if (e.button > 0) return;
+    x0 = e.clientX; y0 = e.clientY; dx = 0; drag = null; sw.dataset.moved = '0';
+    base = sw.classList.contains('on-l') ? SWIPE_W : sw.classList.contains('on-r') ? -SWIPE_W : 0;
+  });
+  line.addEventListener('pointermove', (e) => {
+    if (e.buttons === 0 && e.pointerType === 'mouse') return;
+    const mx = e.clientX - x0, my = e.clientY - y0;
+    if (drag === null) {
+      if (Math.abs(mx) < 8 && Math.abs(my) < 8) return;
+      drag = Math.abs(mx) > Math.abs(my);
+      if (drag) { line.setPointerCapture(e.pointerId); sw.dataset.moved = '1'; line.style.transition = 'none'; }
+    }
+    if (!drag) return;
+    dx = Math.max(-SWIPE_W - 20, Math.min(SWIPE_W + 20, base + mx));
+    sw.classList.toggle('on-l', dx > 0); sw.classList.toggle('on-r', dx < 0);
+    line.style.transform = `translateX(${dx}px)`;
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null; line.style.transition = '';
+    document.querySelectorAll('.swipe.open').forEach((o) => { if (o !== sw) swipeClose(o); });
+    if (Math.abs(dx) < 60) return swipeClose(sw);
+    const left = dx > 0;
+    sw.classList.add('open'); sw.classList.toggle('on-l', left); sw.classList.toggle('on-r', !left);
+    line.style.transform = `translateX(${left ? SWIPE_W : -SWIPE_W}px)`;
+  };
+  line.addEventListener('pointerup', end);
+  line.addEventListener('pointercancel', end);
+}
+
+// Owner only: edit a parcel's customer, address, product and price (the server refuses delivered parcels).
+function editSheet(p, after) {
+  const el = document.createElement('div');
+  el.className = 'sheet';
+  const f = (id, label, val, extra = '') => `<div class="field"><label for="${id}">${label}</label><input class="input" id="${id}" value="${esc(val ?? '')}" ${extra}></div>`;
+  el.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="بدّل الكوليه">
+    <div class="name" style="font-size:19px">بدّل: ${nm(p.customer_name)}</div>
+    ${f('ed-name', 'الاسم', p.customer_name)}
+    ${f('ed-tel', 'التليفون', p.phone, 'type="tel" inputmode="tel" dir="ltr"')}
+    ${f('ed-tel2', 'تليفون ثاني (اختياري)', p.phone2, 'type="tel" inputmode="tel" dir="ltr"')}
+    ${f('ed-addr', 'العنوان', p.address)}
+    ${f('ed-zone', 'المنطقة', p.zone)}
+    ${f('ed-prod', 'البرودوي', p.product)}
+    ${f('ed-amt', 'السوم (د)', Number(p.amount), 'type="number" step="0.001" inputmode="decimal" dir="ltr"')}
+    <span class="muted" style="font-size:12px">كان بدّلت البرودوي ولا السوم ولا العنوان، بدّل زادة البوردورو عند FIABILO.</span>
+    <button class="btn ok" id="ed-go">سجّل</button>
+    <button class="btn sec" id="ed-cancel">رجوع</button></div>`;
+  el.onclick = (e) => { if (e.target === el) el.remove(); };
+  el.querySelector('#ed-cancel').onclick = () => el.remove();
+  el.querySelector('#ed-go').onclick = async () => {
+    const v = (id) => el.querySelector(id).value.trim();
+    const amount = Number(v('#ed-amt').replace(',', '.'));
+    if (!(amount >= 0) || v('#ed-amt') === '') return toast('السوم موش صحيح');
+    if (!/^[0-9 +]{8,15}$/.test(v('#ed-tel'))) return toast('رقم التليفون موش صحيح');
+    const args = { p_parcel: p.id, p_name: v('#ed-name'), p_phone: v('#ed-tel'), p_phone2: v('#ed-tel2'), p_address: v('#ed-addr'), p_zone: v('#ed-zone'), p_product: v('#ed-prod'), p_amount: amount };
+    if (await run(async () => must(await sb.rpc('dlv_update_parcel', args)), 'تبدّلت الكوليه') !== undefined) { el.remove(); after(); }
+  };
+  document.body.appendChild(el);
+}
+
+// Owner only: take one parcel out of the run. Back to the ready list, or cancelled for good.
+function removeSheet(it, after) {
+  const p = it.parcel;
+  const el = document.createElement('div');
+  el.className = 'sheet';
+  el.innerHTML = `<div class="panel" role="dialog" aria-modal="true" aria-label="نحّي الكوليه">
+    <div class="name" style="font-size:19px">نحّي ${nm(p.customer_name)} من التورنيه</div>
+    <span class="muted" style="font-size:14px">${esc(p.zone || p.address)} · ${m(p.amount)} · ${boxTxt(boxes(p))}. الكوليه تتنحّى من عند أيمن. شنوة نعملو بيها؟</span>
+    <button class="btn" data-drop="0">رجّعها للجاهزين (تخرج في تورنيه أخرى)</button>
+    <button class="btn ko" data-drop="1">فسخها نهائيًا (الكليان بطّل)</button>
+    <span class="muted" style="font-size:12px">كانت الكوليه في يد أيمن، خوذها منو.</span>
+    <button class="btn sec" id="rm-cancel">رجوع</button></div>`;
+  el.onclick = (e) => { if (e.target === el) el.remove(); };
+  el.querySelector('#rm-cancel').onclick = () => el.remove();
+  el.querySelectorAll('[data-drop]').forEach((b) => b.onclick = async () => {
+    const drop = b.dataset.drop === '1';
+    if (drop && !confirm(`تفسخ كوليه ${p.customer_name} نهائيًا؟`)) return;
+    const res = await run(async () => must(await sb.rpc('dlv_remove_from_run', { p_item: it.id, p_drop: drop })));
+    if (res === undefined) return;
+    toast({ ready: 'تنحّات، ورجعت للجاهزين', deleted: 'تفسخت الكوليه', cancelled: 'تفسخت: تحطّت في الريتورات النهائية' }[res] || 'تنحّات');
+    el.remove(); after();
+  });
+  document.body.appendChild(el);
 }
 
 // Owner only (the server refuses drivers too): cancel a run that is not settled yet.

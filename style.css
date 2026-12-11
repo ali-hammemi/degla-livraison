@@ -70,3 +70,10 @@ textarea.input{min-height:150px;direction:ltr;text-align:left;font-size:13px}
 .linkbtn{background:none;border:none;color:var(--brown);text-decoration:underline;cursor:pointer;min-height:44px}
 table.ls{width:100%;border-collapse:collapse;font-size:13px} table.ls td{padding:6px 4px;border-bottom:1px solid var(--line)}
 .tabs::-webkit-scrollbar{display:none}
+.swipe{position:relative;overflow:hidden;border-radius:14px}
+.swipe .item{position:relative;z-index:1;transition:transform .2s ease;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.sw-acts{position:absolute;top:0;bottom:0;width:150px;display:flex;visibility:hidden}
+.sw-l{left:0} .sw-r{right:0}
+.swipe.on-l .sw-l,.swipe.on-r .sw-r{visibility:visible}
+.sw-acts button{flex:1;border:0;color:#fff;font:inherit;font-weight:700;font-size:15px;cursor:pointer}
+.sw-edit{background:var(--brown)} .sw-rm{background:var(--ko)}
