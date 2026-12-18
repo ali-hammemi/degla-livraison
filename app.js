@@ -10,7 +10,7 @@ const REASON = Object.fromEntries(REASONS);
 const DRIVER_DOMAIN = 'livreur.degla.app'; // drivers log in with a username; must match the dlv-create-driver function
 const toEmail = (v) => (v.includes('@') ? v : `${v.toLowerCase()}@${DRIVER_DOMAIN}`);
 const uname = (e) => ((e || '').endsWith('@' + DRIVER_DOMAIN) ? e.split('@')[0] : (e || ''));
-const S = { user: null, role: null, me: null, tab: 'runs', runId: null };
+const S = { user: null, role: null, me: null, tab: 'runs', runId: null, q: '' };
 
 // ---------- utils ----------
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -288,9 +288,10 @@ async function renderDriver() {
       </div>`)}
     <div class="body">
       ${locked ? `<div class="card"><b>سكّرت النهار ✔</b><span class="muted">تستنّى علي يأكّد المحاسبة. لمّيت ${m(t.cash)}، والصافي اللي تعطيه: <b>${m(t.net)}</b></span></div>` : ''}
-      <span class="label">الطريق من بن عروس</span>
+      <input class="input" id="dq" type="search" inputmode="tel" autocomplete="off" placeholder="لوّج بالنومرو ولا الاسم" dir="ltr">
+      <span class="label">الطريق</span>
       ${items.map((it) => `
-        <button class="item ${it.outcome ? '' : 'todo'}" data-it="${it.id}" ${locked ? 'disabled' : ''}>
+        <button class="item ${it.outcome ? '' : 'todo'}" data-it="${it.id}" data-find="${esc([it.parcel.phone, it.parcel.phone2, it.parcel.customer_name].filter(Boolean).join(' ').toLowerCase())}" ${locked ? 'disabled' : ''}>
           <span class="num">${it.position}</span>
           <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span>
             <span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${boxTxt(boxes(it.parcel))}${it.reason ? ' · ' + esc(REASON[it.reason]) : ''}</span></span>
@@ -304,6 +305,14 @@ async function renderDriver() {
   </div>`;
   bindHead();
   $app.querySelectorAll('[data-it]').forEach((b) => b.onclick = () => openClose(items.find((i) => i.id == b.dataset.it), renderDriver));
+  const dq = document.getElementById('dq');
+  if (dq) dq.oninput = () => {
+    const raw = dq.value.trim().toLowerCase(); const digits = raw.replace(/\D/g, '');
+    $app.querySelectorAll('[data-find]').forEach((b) => {
+      const hay = b.dataset.find; const hayDigits = hay.replace(/\D/g, '');
+      b.hidden = !!raw && !(digits.length >= 2 ? hayDigits.includes(digits) : hay.includes(raw));
+    });
+  };
   const f = document.getElementById('finish');
   if (f) f.onclick = async () => {
     if (!confirm(`متأكد؟ تليفراو ${t.done.length} ورجعو ${t.ko.length}. الفلوس اللي تعطيها لعلي: ${dt(t.net)}`)) return;
@@ -355,7 +364,7 @@ function headHtml(title, extra) {
 function bindHead() { const b = document.getElementById('logout'); if (b) b.onclick = () => sb.auth.signOut(); }
 
 // ---------- owner ----------
-const TABS = [['runs', 'التورنيات'], ['calls', 'لازم نتلفن'], ['new', 'تورنيه جديدة'], ['staff', 'الليفرورات']];
+const TABS = [['runs', 'التورنيات'], ['find', 'لوّج'], ['calls', 'لازم نتلفن'], ['new', 'تورنيه جديدة'], ['staff', 'الليفرورات']];
 async function renderOwner() {
   $app.innerHTML = `<div class="wrap">${headHtml('علي · التوصيل', '')}
     <nav class="tabs">${TABS.map(([k, l]) => `<button class="tab" data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ''}>${l}</button>`).join('')}</nav>
@@ -364,6 +373,7 @@ async function renderOwner() {
   $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; S.runId = null; renderOwner(); });
   const body = document.getElementById('body');
   if (S.tab === 'runs') return S.runId ? ownerRun(body, S.runId) : ownerRuns(body);
+  if (S.tab === 'find') return ownerFind(body);
   if (S.tab === 'calls') return ownerCalls(body);
   if (S.tab === 'new') return ownerNew(body);
   if (S.tab === 'staff') return ownerStaff(body);
@@ -401,9 +411,12 @@ async function ownerRun(body, runId) {
       <div class="r"><span>الليفريزون (${t.done.length} × ${Number(r.fee_per_delivery)})</span><span>− ${m(t.fee)}</span></div>
       <div class="r" style="align-items:baseline"><span>لازم يعطيك</span><span class="t">${m(t.net)}</span></div>
       ${r.state === 'cloturee' ? `<div class="r"><span>عطاك فعلاً</span><b>${m(r.cash_received)}</b></div>` : ''}</div>
-    ${t.ko.length ? `<div class="card"><span class="label" style="margin:0">الكوليات اللي رجعو: علّم كي توصل في يدك</span>
-      ${t.ko.map((i) => `<label class="check"><input type="checkbox" data-ret="${i.id}" ${i.returned_received ? 'checked' : ''} ${r.state === 'a_verifier' ? '' : 'disabled'}>
-        <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(i.parcel.zone)} · ${esc(REASON[i.reason] || '')}</span>${r.state !== 'cloturee' ? `<span style="font-size:12px;color:var(--muted)">بعد المحاسبة: ${nextStep(i)}</span>` : ''}</span><span class="muted">${m(i.parcel.amount)}</span></label>`).join('')}</div>` : ''}
+    ${t.ko.length ? `<div class="card"><span class="label" style="margin:0">الكوليات اللي رجعو (${t.ko.length}): ${r.state === 'a_verifier' ? 'علّم كي توصل في يدك' : 'النومرو والبلاصة باش تتلفنلهم'}</span>
+      ${t.ko.map((i) => `<div class="ret"><label class="check"><input type="checkbox" data-ret="${i.id}" ${i.returned_received ? 'checked' : ''} ${r.state === 'a_verifier' ? '' : 'disabled'}>
+        <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(REASON[i.reason] || '')}${i.reason_note ? ' · ' + esc(i.reason_note) : ''}</span>
+          <span style="font-size:13px">📍 ${esc(i.parcel.address || i.parcel.zone || '—')}</span>
+          ${r.state !== 'cloturee' ? `<span style="font-size:12px;color:var(--muted)">بعد المحاسبة: ${nextStep(i)}</span>` : ''}</span><span class="muted">${m(i.parcel.amount)}</span></label>
+        <div class="ret-tel"><a class="call" href="tel:${esc(i.parcel.phone)}">${icon.tel} <bdi>${esc(i.parcel.phone || '—')}</bdi></a>${i.parcel.phone2 ? `<a class="call" href="tel:${esc(i.parcel.phone2)}">${icon.tel} <bdi>${esc(i.parcel.phone2)}</bdi></a>` : ''}</div></div>`).join('')}</div>` : ''}
     <span class="label">كل الكوليات</span>
     ${r.state === 'en_cours' ? '<span class="muted" style="font-size:12px">اسحب كوليه لليمين ولا لليسار باش تبدّلها ولا تنحّيها من التورنيه.</span>' : ''}
     ${items.map((it) => {
@@ -577,6 +590,54 @@ function deleteRunSheet(r, n) {
 const lastFail = (p) => (p.items || []).filter((i) => i.outcome === 'non_livre').sort((x, y) => String(y.closed_at).localeCompare(String(x.closed_at)))[0];
 const failNote = (p) => { const f = lastFail(p); if (!f) return esc(p.note || ''); return [esc(REASON[f.reason] || f.reason || ''), f.reason_note ? esc(f.reason_note) : '', f.closed_at ? `<bdi>${fmtDate(f.closed_at.slice(0, 10))} ${hhmm(f.closed_at)}</bdi>` : ''].filter(Boolean).join(' · '); };
 const tries = (p) => (p.items || []).length;
+
+// Find a parcel by phone number (or name): where it is now and every run it went out in.
+const STATUS = {
+  'Confirmée': ['c-cream', 'جاهزة، تستنّى تورنيه'], 'Expédiée': ['c-wait', 'خارجة مع ليفرور'],
+  'Livrée': ['c-ok', 'تليفرات'], 'À contacter': ['c-ko', 'لازم نتلفن'], 'Retournée': ['c-ko', 'ريتور نهائي'],
+};
+const OUTCOME = (it) => (!it.outcome ? 'بلا حالة' : it.outcome === 'livre' ? 'تليفرات' : `ما تليفراتش${it.reason ? ' (' + (REASON[it.reason] || it.reason) + ')' : ''}`);
+async function ownerFind(body) {
+  body.innerHTML = `<div class="field"><label for="q">نومرو التليفون (ولا الاسم)</label>
+    <input class="input" id="q" type="search" inputmode="tel" autocomplete="off" placeholder="مثلا 98 305 688" dir="ltr" value="${esc(S.q || '')}"></div>
+    <div id="res"></div>`;
+  const q = body.querySelector('#q'); const res = body.querySelector('#res');
+  let timer = null; let seq = 0;
+  const search = async () => {
+    const raw = q.value.trim(); S.q = raw;
+    const digits = raw.replace(/\D/g, '');
+    const text = raw.replace(/[,()*%]/g, ' ').trim();
+    if (digits.length < 3 && (digits.length || text.length < 2)) { res.innerHTML = '<p class="muted center pad">اكتب 3 أرقام على الأقل من النومرو.</p>'; return; }
+    const filter = digits.length >= 3 ? `phone.ilike.*${digits}*,phone2.ilike.*${digits}*` : `customer_name.ilike.*${text}*`;
+    const mine = ++seq;
+    res.innerHTML = '<p class="muted center">نلوّج…</p>';
+    const list = await run(async () => must(await sb.from('dlv_parcels')
+      .select('*, items:dlv_run_items(id,position,outcome,reason,reason_note,closed_at,run:dlv_runs(id,run_date,driver_email,state))')
+      .or(filter).order('updated_at', { ascending: false }).limit(30)));
+    if (mine !== seq || list === undefined) return;
+    if (!list.length) { res.innerHTML = '<p class="muted center pad">ما لقيت حتى كوليه بالنومرو هذا.</p>'; return; }
+    res.innerHTML = `<span class="label">${list.length} كوليه</span>` + list.map((p) => {
+      const [cls, lbl] = STATUS[p.status] || ['c-cream', p.status];
+      const hist = (p.items || []).filter((i) => i.run).sort((a, b) => (b.run.run_date || '').localeCompare(a.run.run_date || '') || b.run.id - a.run.id);
+      return `<div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+          <div class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span>
+            <span style="font-size:13px;white-space:normal">📍 ${esc(p.address || p.zone || '—')}</span>
+            <span class="muted" style="font-size:12px">${esc(p.product)}${p.bl ? ` · <bdi>BL ${esc(p.bl)}</bdi>` : ''}</span>
+            ${p.note ? `<span style="font-size:12px;color:var(--ko)">${esc(p.note)}</span>` : ''}</div>
+          <span class="chip ${cls}">${lbl}</span></div>
+        <a class="call" href="tel:${esc(p.phone)}">${icon.tel} <bdi>${esc(p.phone || '—')}</bdi></a>
+        ${p.phone2 ? `<a class="call" href="tel:${esc(p.phone2)}">${icon.tel} <bdi>${esc(p.phone2)}</bdi></a>` : ''}
+        ${hist.length ? hist.map((i) => `<button class="item" data-open="${i.run.id}" style="padding:8px 10px"><span class="grow"><span class="sub" style="white-space:normal">تورنيه ${fmtDate(i.run.run_date)} · ${esc(uname(i.run.driver_email))} · رقم ${i.position} في الطريق</span>
+          <span style="font-size:13px">${esc(OUTCOME(i))}${i.reason_note ? ' · ' + esc(i.reason_note) : ''}${i.closed_at ? ` · <bdi>${hhmm(i.closed_at)}</bdi>` : ''}</span></span><span class="muted">←</span></button>`).join('')
+          : '<span class="muted" style="font-size:12px">ما خرجت في حتى تورنيه.</span>'}
+      </div>`;
+    }).join('');
+    res.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => { S.tab = 'runs'; S.runId = Number(b.dataset.open); renderOwner(); });
+  };
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 350); };
+  if (S.q) search(); else q.focus();
+}
 
 // Returned parcels: Ali calls, then decides. Rules (server side, dlv_settle):
 // 2nd failed delivery -> final return; "another day" -> straight back to the ready list; the rest land here.

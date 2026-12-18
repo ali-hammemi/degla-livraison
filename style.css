@@ -77,3 +77,9 @@ table.ls{width:100%;border-collapse:collapse;font-size:13px} table.ls td{padding
 .swipe.on-l .sw-l,.swipe.on-r .sw-r{visibility:visible}
 .sw-acts button{flex:1;border:0;color:#fff;font:inherit;font-weight:700;font-size:15px;cursor:pointer}
 .sw-edit{background:var(--brown)} .sw-rm{background:var(--ko)}
+.item[hidden]{display:none}
+.ret{display:flex;flex-direction:column;gap:6px;padding:8px 0;border-top:1px solid var(--line)}
+.ret:first-of-type{border-top:0}
+.ret .check .grow{display:flex;flex-direction:column;gap:2px;white-space:normal}
+.ret-tel{display:flex;gap:6px}
+.ret-tel .call{flex:1;min-height:40px}
