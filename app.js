@@ -768,9 +768,10 @@ async function ownerNew(body) {
       <div class="field"><label for="from">يخرج منين؟</label>${startSelect('from')}</div>
       <span class="muted" style="font-size:12px">الكوليات تترتّب وحدها: الأقرب فالأقرب من البلاصة اللي يخرج منها. كان عندو ديجا تورنيه مفتوحة في نفس النهار، الكوليات يتزادو فيها.</span></div>
     <span class="label">${ready.length} كوليات قدم جاهزين (ثبّتت معاهم)</span>
-    ${ready.map((p) => `<label class="card check" style="flex-direction:row"><input type="checkbox" data-old="${p.id}" checked>
+    ${ready.map((p) => `<div class="card old" data-card="${p.id}"><label class="check" style="flex-direction:row"><input type="checkbox" data-old="${p.id}" checked>
       <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span><span class="sub">${esc(p.zone || p.address)} · ${boxTxt(boxes(p))}</span>
-        ${tries(p) ? `<span style="font-size:12px;color:var(--ko)">المحاولة ${tries(p) + 1} · رجعت: ${failNote(p)}</span>` : ''}</span></label>`).join('')}
+        ${tries(p) ? `<span style="font-size:12px;color:var(--ko)">المحاولة ${tries(p) + 1} · رجعت: ${failNote(p)}</span>` : ''}</span></label>
+      <button class="drop" data-drop="${p.id}" type="button">فسخ</button></div>`).join('')}
     <span class="label">كوليات جدد</span>
     <label class="btn sec" for="cam" style="display:flex;align-items:center;justify-content:center;gap:8px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>صوّر البوردورويات</label>
     <input id="cam" type="file" accept="image/*" multiple hidden>
@@ -791,6 +792,23 @@ async function ownerNew(body) {
   };
   csv.oninput = () => { const r = parseCsv(csv.value); prev.textContent = r.length ? `${r.length} كوليات جدد · ${boxTxt(sumBoxes(r))} · ${dt(r.reduce((s, x) => s + x.amount, 0))}` : ''; drawLoad(); };
   body.querySelectorAll('[data-old]').forEach((c) => c.onchange = drawLoad);
+  // «فسخ»: first tap asks, second tap removes it from the ready list (it becomes a final return,
+  // still visible in «لازم نتلفن» where it can be brought back).
+  body.querySelectorAll('[data-drop]').forEach((b) => b.onclick = async () => {
+    if (!b.classList.contains('sure')) {
+      b.classList.add('sure'); b.textContent = 'متأكد؟ فسخ';
+      setTimeout(() => { if (b.isConnected) { b.classList.remove('sure'); b.textContent = 'فسخ'; } }, 4000);
+      return;
+    }
+    b.disabled = true;
+    const ok = await run(async () => must(await sb.rpc('dlv_drop_parcel', { p_parcel: Number(b.dataset.drop) })), 'تفسخت. تلقاها في «لازم نتلفن» كان تحب ترجعها');
+    if (ok === undefined) { b.disabled = false; return; }
+    const i = ready.findIndex((p) => p.id == b.dataset.drop); if (i >= 0) ready.splice(i, 1);
+    body.querySelector(`[data-card="${b.dataset.drop}"]`)?.remove();
+    const lbl = [...body.querySelectorAll('.label')].find((x) => x.textContent.includes('كوليات قدم'));
+    if (lbl) lbl.textContent = `${ready.length} كوليات قدم جاهزين (ثبّتت معاهم)`;
+    drawLoad();
+  });
   drawLoad();
   const cam = body.querySelector('#cam'); const scan = body.querySelector('#scan');
   // Photos are read one by one. The free Gemini quota says "busy" when photos come too fast:
