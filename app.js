@@ -10,7 +10,7 @@ const REASON = Object.fromEntries(REASONS);
 const DRIVER_DOMAIN = 'livreur.degla.app'; // drivers log in with a username; must match the dlv-create-driver function
 const toEmail = (v) => (v.includes('@') ? v : `${v.toLowerCase()}@${DRIVER_DOMAIN}`);
 const uname = (e) => ((e || '').endsWith('@' + DRIVER_DOMAIN) ? e.split('@')[0] : (e || ''));
-const S = { user: null, role: null, me: null, tab: 'runs', runId: null, q: '' };
+const S = { user: null, role: null, me: null, tab: 'runs', runId: null, q: '', day: '', pick: new Set() };
 
 // ---------- utils ----------
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -159,6 +159,7 @@ function errMsg(e) {
     [/parcel already delivered/, 'الكوليه هاذي تليفرات: ما تنجمش تنحّيها ولا تبدّلها'], [/bad phone/, 'رقم التليفون موش صحيح'],
     [/bad amount/, 'السوم موش صحيح'], [/item not found|parcel not found/, 'الكوليه هاذي ما عادش موجودة'],
     [/run not found/, 'التورنيه هاذي ما عادش موجودة'], [/not a final return/, 'الكوليه هاذي موش ريتور نهائي'],
+    [/still with the driver/, 'التورنيه متاعها مازالت خارجة: استنّى الليفرور يسكّر النهار'], [/is not a return/, 'كوليه موش روتور: حلّ الصفحة من جديد'],
     [/password too short/, 'الباسوورد لازم 6 حروف ولا أرقام على الأقل'], [/bad username/, 'اسم المستخدم: حروف لاتينية وأرقام برك (مثلا aymen)'],
   ];
   for (const [re, ar] of map) if (re.test(m)) return ar;
@@ -232,11 +233,12 @@ function renderNoAccess() {
 // ---------- data ----------
 async function loadRunItems(runId) {
   return must(await sb.from('dlv_run_items')
-    .select('id,position,outcome,reason,reason_note,closed_at,returned_received,parcel:dlv_parcels(id,bl,customer_name,phone,phone2,address,zone,product,amount,shop,tries:dlv_run_items(outcome))')
+    .select('id,position,outcome,reason,reason_note,closed_at,returned_received,parcel:dlv_parcels(id,bl,customer_name,phone,phone2,address,zone,product,amount,shop,tries:dlv_run_items(id,outcome))')
     .eq('run_id', runId).order('position'));
 }
 // Same rule as dlv_settle on the server: where a returned parcel goes once the run is settled.
 function nextStep(i) {
+  if ((i.parcel.tries || []).some((t) => t.id > i.id)) return 'ما يتبدّل شي: خرجت من بعد في تورنيه أخرى';
   const fails = (i.parcel.tries || []).filter((t) => t.outcome === 'non_livre').length;
   if (i.reason === 'autre_jour') return fails < 2 ? '<b style="color:var(--ok)">ترجع للجاهزين وتخرج من جديد</b>' : 'طلب نهار آخر مرة ثانية: تتحطّ في «لازم نتلفن»';
   if (fails >= 2) return '<b style="color:var(--ko)">ريتور نهائي (ثاني مرة ترجع)</b>';
@@ -642,6 +644,89 @@ async function ownerFind(body) {
 // Returned parcels: Ali calls, then decides. Rules (server side, dlv_settle):
 // 2nd failed delivery -> final return; "another day" -> straight back to the ready list; the rest land here.
 async function ownerCalls(body) {
+  // Filter by the day the parcels went out: the returns of that day instead of the usual list.
+  const recent = await run(async () => must(await sb.from('dlv_runs').select('run_date, items:dlv_run_items(outcome)').order('run_date', { ascending: false }).order('id', { ascending: false }).limit(30))) || [];
+  const perDay = {};
+  recent.forEach((r) => { const n = r.items.filter((i) => i.outcome === 'non_livre').length; if (n) perDay[r.run_date] = (perDay[r.run_date] || 0) + n; });
+  const days = Object.keys(perDay).sort().reverse().slice(0, 5);
+  body.innerHTML = `<div class="card"><div class="field"><label for="cday">الروتور حسب النهار اللي خرجو فيه</label>
+      <input class="input" id="cday" type="date" value="${esc(S.day)}" dir="ltr"></div>
+      <div class="chips" style="gap:8px"><button class="reason ${S.day ? '' : 'on'}" data-day="">الكل</button>${days.map((d) => `<button class="reason ${S.day === d ? 'on' : ''}" data-day="${d}">${fmtDate(d)} (${perDay[d]})</button>`).join('')}</div></div>
+    <div id="calls" style="display:flex;flex-direction:column;gap:10px"><p class="muted center">نحمّل…</p></div>`;
+  const setDay = (d) => { S.day = d; S.pick = new Set(); ownerCalls(body); };
+  body.querySelector('#cday').onchange = (e) => setDay(e.target.value);
+  body.querySelectorAll('[data-day]').forEach((b) => b.onclick = () => setDay(b.dataset.day));
+  const box = body.querySelector('#calls');
+  return S.day ? callsByDay(box, S.day) : callsAll(box);
+}
+
+// Every parcel that went out on that day and came back. The owner calls, ticks the ones that go
+// out again, and picks the run. The server (dlv_send_returns) checks each parcel again.
+async function callsByDay(body, day) {
+  const runs = await run(async () => must(await sb.from('dlv_runs').select('id,driver_email').eq('run_date', day)));
+  const rows = !runs ? undefined : !runs.length ? [] : await run(async () => must(await sb.from('dlv_run_items')
+    .select('id,run_id,reason,reason_note,closed_at,parcel:dlv_parcels(*,items:dlv_run_items(id,outcome,run:dlv_runs(id,run_date,driver_email,state)))')
+    .in('run_id', runs.map((r) => r.id)).eq('outcome', 'non_livre').order('run_id').order('position')));
+  const open = await run(async () => must(await sb.from('dlv_runs').select('id,run_date,driver_email,items:dlv_run_items(id)').eq('state', 'en_cours').order('run_date', { ascending: false }).order('id', { ascending: false })));
+  const drivers = await run(async () => must(await sb.from('dlv_staff').select('*').eq('role', 'livreur')));
+  if (!rows || !open || !drivers) { body.innerHTML = '<p class="muted center pad">ما نجمناش نحمّلو. عاود اختار النهار.</p>'; return; }
+  const runName = (r) => `\u2068${fmtDate(r.run_date)}\u2069 (\u2068${esc(uname(r.driver_email))}\u2069)`;  // isolates keep the Arabic order right inside <option>
+  // One line per parcel, even if it went out twice on the same day.
+  const list = [...new Map(rows.map((i) => [i.parcel.id, i])).values()].map((i) => {
+    const p = i.parcel; const last = [...p.items].sort((a, b) => b.id - a.id)[0];
+    let why = '';
+    if (p.status === 'Livrée' || last.outcome === 'livre') why = 'تليفرات من بعد';
+    else if (!last.outcome) why = `ديجا في تورنيه ${runName(last.run)}`;
+    else if (last.run.state === 'en_cours') why = `تورنيه ${runName(last.run)} مازالت خارجة: كي تتسكّر تنجم تزيدها`;
+    return { i, p, why, again: !why && last.id !== i.id ? `خرجت من بعد نهار ${fmtDate(last.run.run_date)} ورجعت` : '' };
+  });
+  const can = list.filter((x) => !x.why); const no = list.filter((x) => x.why);
+  S.pick = new Set(can.map((x) => x.p.id).filter((id) => S.pick.has(id)));
+  const drv = (i) => esc(uname(runs.find((r) => r.id === i.run_id)?.driver_email));
+  const card = ({ i, p, why, again }) => `<div class="card" ${why ? 'style="opacity:.75"' : ''}>
+      <label class="check">${why ? '' : `<input type="checkbox" data-pick="${p.id}" ${S.pick.has(p.id) ? 'checked' : ''}>`}
+        <span class="grow"><span class="name">${nm(p.customer_name)} · ${m(p.amount)}</span>
+          <span class="sub" style="white-space:normal">${esc(p.address || p.zone || '—')} · ${esc(p.product)}</span>
+          <span style="font-size:13px;color:var(--ko)">رجعت مع ${drv(i)}: ${esc(REASON[i.reason] || i.reason)}${i.reason_note ? ' · ' + esc(i.reason_note) : ''}</span>
+          ${again ? `<span class="muted" style="font-size:12px">${again}</span>` : ''}</span>
+        ${why ? '' : `<span class="chip ${(STATUS[p.status] || ['c-cream'])[0]}">${p.status === 'Expédiée' ? 'تستنّى المحاسبة' : (STATUS[p.status] || [0, esc(p.status)])[1]}</span>`}</label>
+      ${why ? `<b style="font-size:13px;color:var(--ok)">${why}</b>` : ''}
+      <div class="ret-tel"><a class="call" href="tel:${esc(p.phone)}">${icon.tel} <bdi>${esc(p.phone || '—')}</bdi></a>${p.phone2 ? `<a class="call" href="tel:${esc(p.phone2)}">${icon.tel} <bdi>${esc(p.phone2)}</bdi></a>` : ''}</div></div>`;
+  body.innerHTML = !list.length ? `<p class="muted center pad">ما فما حتى روتور من اللي خرجو نهار ${fmtDate(day)}.</p>` : `
+    <span class="label">${list.length} روتور خرجو نهار ${fmtDate(day)}</span>
+    ${can.length ? '<span class="muted" style="font-size:12px">كلّم الكليان، علّم على اللي باش يخرج، ومن بعد اختار التورنيه من تحت.</span>' : ''}
+    ${can.map(card).join('')}
+    ${no.length ? `<span class="label">هاذم ما يتزادوش توّا (${no.length})</span>${no.map(card).join('')}` : ''}
+    ${can.length ? `<div style="height:110px"></div><div class="foot"><div class="in">
+      <select class="input" id="torun" aria-label="التورنيه">${open.map((r) => `<option value="${r.id}">تورنيه ${runName(r)} · فيها ${r.items.length} كوليه</option>`).join('')}<option value="new">تورنيه جديدة…</option></select>
+      <div class="grid2" id="newrun"><select class="input" id="ndrv" aria-label="الليفرور">${drivers.map((d) => `<option value="${esc(d.email)}">${esc(d.name)}</option>`).join('')}</select>
+        <input class="input" id="nday" type="date" value="${today()}" dir="ltr" aria-label="النهار"></div>
+      <button class="btn" id="send"></button></div></div>` : ''}`;
+  if (!can.length) return;
+  const to = body.querySelector('#torun'); const send = body.querySelector('#send');
+  const draw = () => {
+    body.querySelector('#newrun').style.display = to.value === 'new' ? '' : 'none';
+    send.disabled = !S.pick.size;
+    send.textContent = S.pick.size ? `زيد ${S.pick.size} كوليه للتورنيه` : 'علّم على الكوليات الأول';
+  };
+  to.onchange = draw; draw();
+  body.querySelectorAll('[data-pick]').forEach((c) => c.onchange = () => { const id = Number(c.dataset.pick); if (c.checked) S.pick.add(id); else S.pick.delete(id); draw(); });
+  send.onclick = async () => {
+    const fresh = to.value === 'new';
+    const nday = body.querySelector('#nday').value; const ndrv = body.querySelector('#ndrv').value;
+    if (fresh && (!nday || !ndrv)) return toast('اختار الليفرور والنهار');
+    const name = fresh ? `${fmtDate(nday)} (${uname(ndrv)})` : to.selectedOptions[0].textContent;
+    if (!confirm(`نزيدو ${S.pick.size} كوليه في ${fresh ? 'تورنيه ' : ''}${name}؟`)) return;
+    send.disabled = true;
+    // Nearest first among themselves; the stops already in the run keep their order.
+    const ids = planRoute(can.filter((x) => S.pick.has(x.p.id)).map((x) => x.p), startPick()).map((p) => p.id);
+    const res = await run(async () => must(await sb.rpc('dlv_send_returns', { p_run: fresh ? null : Number(to.value), p_parcel_ids: ids, p_driver: fresh ? ndrv : null, p_date: fresh ? nday : null })), 'تزادو في آخر التورنيه');
+    if (res === undefined) return draw();
+    S.pick = new Set(); callsByDay(body, day);
+  };
+}
+
+async function callsAll(body) {
   const sel = '*, items:dlv_run_items(outcome,reason,reason_note,closed_at)';
   const list = await run(async () => must(await sb.from('dlv_parcels').select(sel).eq('status', 'À contacter').order('updated_at'))) || [];
   const ready = await run(async () => must(await sb.from('dlv_parcels').select('id').eq('status', 'Confirmée'))) || [];
@@ -672,10 +757,10 @@ async function ownerCalls(body) {
     const res = b.dataset.call;
     if (res === 'retour' && !confirm('ريتور نهائي؟ الكوليه ما عادش تخرج.')) return;
     const msg = { nrp: 'تسجّلت المحاولة', retour: 'ولّات ريتور نهائي' }[res];
-    if (await run(async () => must(await sb.rpc('dlv_call_result', { p_parcel: Number(b.dataset.p), p_result: res })), msg) !== undefined) ownerCalls(body);
+    if (await run(async () => must(await sb.rpc('dlv_call_result', { p_parcel: Number(b.dataset.p), p_result: res })), msg) !== undefined) callsAll(body);
   });
-  body.querySelectorAll('[data-again]').forEach((b) => b.onclick = () => againSheet(list.find((p) => p.id == b.dataset.again), () => ownerCalls(body)));
-  body.querySelectorAll('[data-reopen]').forEach((b) => b.onclick = () => againSheet(back.find((p) => p.id == b.dataset.reopen), () => ownerCalls(body), true));
+  body.querySelectorAll('[data-again]').forEach((b) => b.onclick = () => againSheet(list.find((p) => p.id == b.dataset.again), () => callsAll(body)));
+  body.querySelectorAll('[data-reopen]').forEach((b) => b.onclick = () => againSheet(back.find((p) => p.id == b.dataset.reopen), () => callsAll(body), true));
 }
 
 // "Goes out again": the customer may want something else, so the product and price can change here.
