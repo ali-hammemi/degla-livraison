@@ -70,13 +70,6 @@ textarea.input{min-height:150px;direction:ltr;text-align:left;font-size:13px}
 .linkbtn{background:none;border:none;color:var(--brown);text-decoration:underline;cursor:pointer;min-height:44px}
 table.ls{width:100%;border-collapse:collapse;font-size:13px} table.ls td{padding:6px 4px;border-bottom:1px solid var(--line)}
 .tabs::-webkit-scrollbar{display:none}
-.swipe{position:relative;overflow:hidden;border-radius:14px}
-.swipe .item{position:relative;z-index:1;transition:transform .2s ease;touch-action:pan-y;user-select:none;-webkit-user-select:none}
-.sw-acts{position:absolute;top:0;bottom:0;width:150px;display:flex;visibility:hidden}
-.sw-l{left:0} .sw-r{right:0}
-.swipe.on-l .sw-l,.swipe.on-r .sw-r{visibility:visible}
-.sw-acts button{flex:1;border:0;color:#fff;font:inherit;font-weight:700;font-size:15px;cursor:pointer}
-.sw-edit{background:var(--brown)} .sw-rm{background:var(--ko)}
 .item[hidden]{display:none}
 .ret{display:flex;flex-direction:column;gap:6px;padding:8px 0;border-top:1px solid var(--line)}
 .ret:first-of-type{border-top:0}
@@ -115,3 +108,7 @@ table.ls{width:100%;border-collapse:collapse;font-size:13px} table.ls td{padding
 .sheet .d-qty{background:#fff;border:1.5px solid var(--line)}
 .sheet .big{font-size:19px}
 .sheet .reason{font-size:17px;min-height:50px}
+.d-edit.rm{color:var(--ko)}
+.r-name{font-size:19px;line-height:1.5} .r-amt{font-size:19px;font-weight:700;color:var(--brown);white-space:nowrap}
+.ret .d-addr{font-size:18px;display:flex}
+.ret-tel{flex-direction:column} .ret-tel .d-tel{min-height:52px;font-size:22px}

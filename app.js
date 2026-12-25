@@ -291,18 +291,24 @@ const infoHtml = (p) => `
   <div class="d-addr">${PIN}<span>${esc(p.address || p.zone || '—')}</span></div>
   <div class="d-qty"><b>${esc(qtyTxt(p))}</b><span>${boxTxt(boxes(p))}</span></div>
   ${noteTxt(p) ? `<div class="d-note"><b>ملاحظة</b>${esc(noteTxt(p))}</div>` : ''}`;
-function driverCard(it, locked) {
+// Same card for the driver and for Ali (owner = true adds the time, the reason note, edit and remove).
+function driverCard(it, locked, owner = false) {
   const p = it.parcel;
   const find = esc([p.phone, p.phone2, p.customer_name].filter(Boolean).join(' ').toLowerCase());
   const top = `<div class="d-top"><span class="d-num">${it.position}</span><span class="d-name">${nm(custName(p))}</span><span class="d-amt">${cash(p.amount)}</span></div>`;
+  // A delivered parcel can't be edited or removed: its cash is already counted.
+  const acts = owner && !locked && it.outcome !== 'livre'
+    ? `<div class="grid2"><button class="d-edit" data-edit="${it.id}">بدّل المعلومات</button><button class="d-edit rm" data-rm="${it.id}">نحّي من التورنيه</button></div>` : '';
   // Closed stops shrink so the next one is easy to find; the phone stays for the ones that came back.
   if (it.outcome) return `<div class="d-card done ${it.outcome === 'livre' ? 'is-ok' : 'is-ko'}" data-find="${find}">${top}
-    <div class="d-end"><span class="d-state">${it.outcome === 'livre' ? icon.ok + ' تليفرات' : icon.ko + ' ' + esc(REASON[it.reason] || 'ما تليفراتش')}</span>
-      ${locked ? '' : `<button class="d-edit" data-it="${it.id}">بدّل</button>`}</div>
-    ${it.outcome === 'livre' ? '' : telBtn(p.phone)}</div>`;
+    ${owner ? `<div class="d-addr">${PIN}<span>${esc(p.address || p.zone || '—')} · ${boxTxt(boxes(p))}</span></div>` : ''}
+    <div class="d-end"><span class="d-state">${it.outcome === 'livre' ? icon.ok + ' تليفرات' : icon.ko + ' ' + esc(REASON[it.reason] || 'ما تليفراتش')}${owner && it.closed_at ? ` · <bdi>${hhmm(it.closed_at)}</bdi>` : ''}</span>
+      ${locked ? '' : `<button class="d-edit" data-it="${it.id}">${owner ? 'بدّل الحالة' : 'بدّل'}</button>`}</div>
+    ${owner && it.reason_note ? `<div class="d-note"><b>ملاحظة الليفرور</b>${esc(it.reason_note)}</div>` : ''}
+    ${owner || it.outcome !== 'livre' ? telBtn(p.phone) : ''}${acts}</div>`;
   return `<div class="d-card" data-find="${find}">${top}${infoHtml(p)}
     ${telBtn(p.phone)}${telBtn(p.phone2)}
-    ${locked ? '' : `<button class="d-go" data-it="${it.id}">سجّل شنوة صار</button>`}</div>`;
+    ${locked ? '' : `<button class="d-go" data-it="${it.id}">سجّل شنوة صار</button>`}${acts}</div>`;
 }
 
 async function renderDriver() {
@@ -447,21 +453,12 @@ async function ownerRun(body, runId) {
       ${r.state === 'cloturee' ? `<div class="r"><span>عطاك فعلاً</span><b>${m(r.cash_received)}</b></div>` : ''}</div>
     ${t.ko.length ? `<div class="card"><span class="label" style="margin:0">الكوليات اللي رجعو (${t.ko.length}): ${r.state === 'a_verifier' ? 'علّم كي توصل في يدك' : 'النومرو والبلاصة باش تتلفنلهم'}</span>
       ${t.ko.map((i) => `<div class="ret"><label class="check"><input type="checkbox" data-ret="${i.id}" ${i.returned_received ? 'checked' : ''} ${r.state === 'a_verifier' ? '' : 'disabled'}>
-        <span class="grow"><span><b>${nm(i.parcel.customer_name)}</b> · ${esc(REASON[i.reason] || '')}${i.reason_note ? ' · ' + esc(i.reason_note) : ''}</span>
-          <span style="font-size:13px">📍 ${esc(i.parcel.address || i.parcel.zone || '—')}</span>
-          ${r.state !== 'cloturee' ? `<span style="font-size:12px;color:var(--muted)">بعد المحاسبة: ${nextStep(i)}</span>` : ''}</span><span class="muted">${m(i.parcel.amount)}</span></label>
-        <div class="ret-tel"><a class="call" href="tel:${esc(i.parcel.phone)}">${icon.tel} <bdi>${esc(i.parcel.phone || '—')}</bdi></a>${i.parcel.phone2 ? `<a class="call" href="tel:${esc(i.parcel.phone2)}">${icon.tel} <bdi>${esc(i.parcel.phone2)}</bdi></a>` : ''}</div></div>`).join('')}</div>` : ''}
+        <span class="grow"><span class="r-name"><b>${nm(custName(i.parcel))}</b> · ${esc(REASON[i.reason] || '')}${i.reason_note ? ' · ' + esc(i.reason_note) : ''}</span>
+          <span class="d-addr">${PIN}<span>${esc(i.parcel.address || i.parcel.zone || '—')}</span></span>
+          ${r.state !== 'cloturee' ? `<span style="font-size:15px;color:var(--muted)">بعد المحاسبة: ${nextStep(i)}</span>` : ''}</span><span class="r-amt">${cash(i.parcel.amount)}</span></label>
+        <div class="ret-tel">${telBtn(i.parcel.phone)}${telBtn(i.parcel.phone2)}</div></div>`).join('')}</div>` : ''}
     <span class="label">كل الكوليات</span>
-    ${r.state === 'en_cours' ? '<span class="muted" style="font-size:12px">اسحب كوليه لليمين ولا لليسار باش تبدّلها ولا تنحّيها من التورنيه.</span>' : ''}
-    ${items.map((it) => {
-      const line = `<button class="item" data-it="${it.id}" ${r.state === 'en_cours' ? '' : 'disabled'}><span class="num">${it.position}</span>
-      <span class="grow"><span class="name">${nm(it.parcel.customer_name)}</span><span class="sub">${esc(it.parcel.zone || it.parcel.address)} · ${boxTxt(boxes(it.parcel))} · ${esc(it.parcel.phone)}${it.reason ? ' · ' + esc(REASON[it.reason] || it.reason) : ''}${it.reason_note ? ' · ' + esc(it.reason_note) : ''}</span></span>
-      <span class="side"><span class="amt">${m(it.parcel.amount)}</span>${chipFor(it)}</span></button>`;
-      // Swipe actions: only while the run is out, and never on a delivered parcel (its cash is counted).
-      if (r.state !== 'en_cours' || it.outcome === 'livre') return line;
-      const acts = `<button class="sw-edit" data-edit="${it.id}">بدّل</button><button class="sw-rm" data-rm="${it.id}">نحّي</button>`;
-      return `<div class="swipe"><div class="sw-acts sw-l">${acts}</div><div class="sw-acts sw-r">${acts}</div>${line}</div>`;
-    }).join('')}
+    ${items.map((it) => driverCard(it, r.state !== 'en_cours', true)).join('')}
     ${r.state === 'a_verifier' ? `<div class="card"><div class="field"><label for="cash">قداش عطاك أيمن بالحق؟</label>
       <input class="input" id="cash" type="number" step="0.001" inputmode="decimal" value="${t.net.toFixed(3)}" dir="ltr"></div>
       ${missing ? `<span class="warn">${missing} كوليه رجعت وما وصلتش في يدك: ما تنجمش تأكّد</span>` : ''}
@@ -483,13 +480,7 @@ async function ownerRun(body, runId) {
     await run(async () => must(await sb.rpc('dlv_mark_returned', { p_item: Number(c.dataset.ret), p_received: c.checked })));
     ownerRun(body, runId);
   });
-  body.querySelectorAll('[data-it]').forEach((b) => b.onclick = () => {
-    const sw = b.closest('.swipe');
-    if (sw && sw.dataset.moved === '1') { sw.dataset.moved = '0'; return; }  // the click that ends a drag
-    if (sw && sw.classList.contains('open')) { swipeClose(sw); return; }
-    openClose(items.find((i) => i.id == b.dataset.it), () => ownerRun(body, runId));
-  });
-  body.querySelectorAll('.swipe').forEach(swipeable);
+  body.querySelectorAll('[data-it]').forEach((b) => b.onclick = () => openClose(items.find((i) => i.id == b.dataset.it), () => ownerRun(body, runId)));
   const reload = () => ownerRun(body, runId);
   body.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => editSheet(items.find((i) => i.id == b.dataset.edit).parcel, reload));
   body.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => removeSheet(items.find((i) => i.id == b.dataset.rm), reload));
@@ -502,47 +493,6 @@ async function ownerRun(body, runId) {
   };
 }
 
-// ---------- swipe a parcel line to show its actions (like Meta Business Suite) ----------
-// Drag the line sideways: past 60 px it stays open on that side and shows «بدّل» and «نحّي».
-// A tap on an open line closes it. Vertical scrolling is left to the browser (touch-action: pan-y).
-const SWIPE_W = 150;
-function swipeClose(sw) {
-  const line = sw.querySelector('.item');
-  sw.classList.remove('open', 'on-l', 'on-r'); line.style.transform = '';
-}
-function swipeable(sw) {
-  const line = sw.querySelector('.item');
-  let x0 = 0, y0 = 0, dx = 0, base = 0, drag = null;
-  line.addEventListener('pointerdown', (e) => {
-    if (e.button > 0) return;
-    x0 = e.clientX; y0 = e.clientY; dx = 0; drag = null; sw.dataset.moved = '0';
-    base = sw.classList.contains('on-l') ? SWIPE_W : sw.classList.contains('on-r') ? -SWIPE_W : 0;
-  });
-  line.addEventListener('pointermove', (e) => {
-    if (e.buttons === 0 && e.pointerType === 'mouse') return;
-    const mx = e.clientX - x0, my = e.clientY - y0;
-    if (drag === null) {
-      if (Math.abs(mx) < 8 && Math.abs(my) < 8) return;
-      drag = Math.abs(mx) > Math.abs(my);
-      if (drag) { line.setPointerCapture(e.pointerId); sw.dataset.moved = '1'; line.style.transition = 'none'; }
-    }
-    if (!drag) return;
-    dx = Math.max(-SWIPE_W - 20, Math.min(SWIPE_W + 20, base + mx));
-    sw.classList.toggle('on-l', dx > 0); sw.classList.toggle('on-r', dx < 0);
-    line.style.transform = `translateX(${dx}px)`;
-  });
-  const end = () => {
-    if (!drag) return;
-    drag = null; line.style.transition = '';
-    document.querySelectorAll('.swipe.open').forEach((o) => { if (o !== sw) swipeClose(o); });
-    if (Math.abs(dx) < 60) return swipeClose(sw);
-    const left = dx > 0;
-    sw.classList.add('open'); sw.classList.toggle('on-l', left); sw.classList.toggle('on-r', !left);
-    line.style.transform = `translateX(${left ? SWIPE_W : -SWIPE_W}px)`;
-  };
-  line.addEventListener('pointerup', end);
-  line.addEventListener('pointercancel', end);
-}
 
 // Owner only: edit a parcel's customer, address, product and price (the server refuses delivered parcels).
 function editSheet(p, after) {
